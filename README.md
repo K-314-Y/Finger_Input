@@ -30,4 +30,16 @@ Finger_Inputは、PC内蔵カメラで手や指の動きを認識し、物理キ
 
 ## 開発状況
 
-現在は企画・共通基盤の設計段階です。具体的な操作ジェスチャーやライブラリ構成は開発・検証を通じて決定します。
+共通基盤と仮データでキーボード・マウスの開発を開始できます。カメラ認識と操作ジェスチャーは未実装です。
+
+## カメラなしで試す
+
+Python 3.11 以上でリポジトリ直下から実行してください。追加パッケージは不要です。サンプルは操作を記録するだけです。
+
+```powershell
+python -m examples.keyboard_example
+python -m examples.mouse_example
+python -m unittest discover -s tests -v
+```
+
+[共有仕様・安全機能・検証手順](docs/interface.md) を参照してください。

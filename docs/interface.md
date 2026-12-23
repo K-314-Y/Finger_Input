@@ -1,0 +1,119 @@
+# Finger_Input 共通インターフェース v0
+
+## B・C の開始手順
+
+共通基盤を含む版が手元にあることを確認する。A の未コミット変更は別の PC から参照できない。main に統合後は各担当が自分のブランチに origin/main を取り込む。README だけの版では動かない。
+
+Windows、Python 3.11 以上（複数の解放失敗を ExceptionGroup で報告するため）。リポジトリ直下で実行する。仮データには pip、カメラ、MediaPipe は不要。
+
+```powershell
+python -m examples.keyboard_example
+python -m examples.mouse_example
+python -m unittest discover -s tests -v
+```
+
+- B は examples/keyboard_example.py を参考に左右の fingers を読み、判定結果に応じて io.key_* を呼ぶ。必要な手や指が不明なら押下継続を避け、io.release_all() で解放する。
+- C は examples/mouse_example.py を参考に palm_position と movement_delta を読み、画面用の整数に変換後に io.mouse_* を呼ぶ。delta が None なら移動しない。
+- サンプルのキーと移動量は API 確認用の固定値。指と文字の対応、感度、ジェスチャーは決めていない。
+- 統合時は A が一つの io とフレームを管理する。毎回 io.update(frame) を一度呼び、True の場合だけ該当モードの担当処理へ渡す。消失時にも空のフレームを渡す。
+
+## 確定する受け渡し規約
+
+core.hand_state のデータ型と以下の公開名を認識エンジン差し替え後も原則維持する。入力側は読み取り専用として扱う。型の ? は None も許すことを示す。判定不能と False、移動不明と静止 (0, 0) を区別する。
+
+|型|フィールド|Python 型|意味|
+|---|---|---|---|
+|HandFrame|frame_id|int|系列内で増加するフレーム番号|
+||timestamp_ms|int|単調時計に基づく取得時刻 ms。系列内で増加、日時ではない|
+||left, right|HandState?|本人の左手・右手。未検出ならそれぞれ None|
+|HandState|handedness|Literal["left", "right"]|本人の左右。格納先と一致させる|
+||fingers|FingerState|未判定時は全指 None のオブジェクト|
+||landmarks|tuple[tuple[float, float, float], ...]?|骨格21点の (x,y,z)。点数不足なら全体を None|
+||finger_angles|dict[str, tuple[float, ...]]?|指名ごとの関節角度列、度。取得不能な指は省略|
+||palm_position|tuple[float, float]?|フレーム内の掌中心の絶対位置 (x,y)|
+||movement_delta|tuple[float, float]?|同じ手の前フレームからの変位 (dx,dy)|
+||is_stable|bool?|指の形が安定したか|
+||stable_duration_ms|int?|同じ形の継続時間 ms|
+||tracking_reset|bool?|初検出・再検出・追跡切断時は True、継続時は False|
+|FingerState|thumb, index, middle, ring, pinky|bool?|親指から小指の順。True は伸び、False は曲げ、None は不明。is True / is False で判定|
+|SystemState|mode|Literal["standby", "keyboard", "mouse"]|現在の操作モード。初期値 standby|
+||running|bool|セッション稼働中。初期値 True、終了・緊急停止で False|
+||emergency_stopped|bool|緊急停止済み。初期値 False|
+||camera_connected|bool?|接続 True、切断 False、仮データ・不明 None|
+
+## 暫定の座標・認識仕様
+
+利用者から見た鏡像を基準とする。左上 (0,0)、右下 (1,1)、右と下が正。x は画像幅、y は高さで正規化する。未反転画像は A が x を 1-x に一度だけ変換し、左右ラベルを本人基準に揃える。B・C は再反転しない。掌の変位は今回の位置から前回の位置を引いた値で、速度でも画面ピクセルでもない。初回・再検出時や比較不能時は None。
+
+骨格は手首を先頭に親指から小指へ各4点を付け根側から並べる想定。z は手首基準で手前が負、画像幅相当の相対単位を予定。角度は付け根から指先順を予定。掌中心の計算法、深度の換算、角度の定義、安定閾値、追跡断の判定とモード切替の指形は A が実測後に決める。未取得の値をゼロ等で補わない。
+
+## 仮データ
+
+core.mock_data.MockFrames() は系列ごとに一度生成する。next(*, left: HandState? = None, right: HandState? = None, step_ms: int = 33) -> HandFrame は番号 0 から始まり、仮時刻を正の step_ms ずつ進める。毎回両手の入力を指定し、省略した手は消失扱い。位置が揃えば差を自動計算し、継続中は明示した movement_delta が優先。初回・再検出・明示的な tracking_reset=True では変位を破棄する。前回の出力をそのまま渡すとリセット指定も引き継ぐため、入力用の HandState を使う。
+
+```python
+from core.hand_state import FingerState, HandState
+from core.mock_data import MockFrames
+
+frames = MockFrames()
+left = HandState("left", FingerState(thumb=False, index=True, ring=None))
+right = HandState("right", palm_position=(0.4, 0.5))
+first = frames.next(left=left, right=right)
+moving = frames.next(left=left, right=HandState("right", movement_delta=(0.1, 0.0)))
+lost = frames.next(left=left)
+again = frames.next(left=left, right=right)
+```
+
+## 入力と安全管理
+
+core.input_controller の Recorder() を作り、with InputController(log) as io で使う（log は Recorder インスタンス）。省略時も記録のみ。log.events は (操作名, 引数...) のリストで、単発・同時押しも押下と解放に展開する。モードと押下履歴の食い違いを避けるため、別の mode_manager は設けず io が一括管理する。io.state は SystemState。
+
+|呼び出し|戻り値・動作|
+|---|---|
+|set_mode(mode: Mode)|bool。変更時に全解放。停止済みなら False。不正なモードは ValueError|
+|update(frame: HandFrame, *, camera_connected: bool? = None)|bool。入力可能なら True。手なし、片方でも消失、追跡リセット、切断時は全解放してそのフレームを禁止|
+|key_press(key: str), key_release(key: str)|bool。押下を維持、指定キーを解放|
+|key_tap(key: str), key_combo(keys: list[str])|bool。単発、または順に押し逆順に解放。既に保持中のキーを維持|
+|mouse_move(dx: int, dy: int), mouse_move_to(x: int, y: int)|bool。相対移動、絶対移動。Windows 画面座標 px、右・下が正|
+|mouse_press(button: str), mouse_release(button: str), mouse_click(button: str)|bool。長押し、解放、単発|
+|mouse_scroll(dx: int, dy: int)|bool。横・縦のスクロール段数。右・上が正、実際の量は OS 設定依存|
+|release_all()|None。管理中の押下を逆順に解放。失敗時も残りを試し、停止して ExceptionGroup を送出。失敗した項目は再試行可能|
+|emergency_stop()|None。停止を固定し、待機・全解放。解除 API は設けず明示的な新規起動が必要|
+
+キーは半角小文字 a～z、数字、ctrl / shift / alt / enter / space / backspace / tab / esc / left / right / up / down / delete。ボタンは left / middle / right。F12 は停止専用。操作の True は受付を示し、重複押下・未保持の解放は何もしない。待機中、別モード、停止中、有効フレームなしでは False。OS への到達保証はない。送信例外は停止・解放して伝播する。
+
+### フレームの順序と再接続
+
+- 同じ io では frame_id と timestamp_ms をともに非負で厳密に増加させる。片方でも前回以下なら全解放し、次の有効な update まで操作を拒否する。待機・消失・追跡リセット・切断中も順序を記録し、モード変更では履歴を消さない。再接続時も A が番号と時計を継続する。
+- カメラ使用時は最初から camera_connected=True を渡す。切断通知 False は重複フレームでも有効。None は前回の接続状態を維持し、切断後は新しいフレームと明示的な True が揃うまで再開しない。切断中に渡したフレームへの True の付け直しも不可。追跡リセット時は従来どおりその回の入力を見送る。
+- Windows 実入力のカメラ使用時は取得時点の time.monotonic_ns() // 1_000_000 を timestamp_ms に使う。番号が新しくても切断通知以前の取得、未来時刻、取得から500 ms超のフレームを拒否する。500 ms は処理遅延の実測前の暫定上限。記録用でも InputController(log, clock_ms=ミリ秒を返す関数) で同じ検証ができる。仮データは従来どおり接続引数を省略し、仮時刻の順序のみを検証する。
+
+取得自体が止まる場合は呼び出し元が例外処理で with を抜けるか emergency_stop() を呼ぶ。時刻判定は update 時のみ行う。通常終了・例外終了では with を抜ける際に解放する。プロセス強制終了、フリーズ、OS が入力を拒否した場合は解放を保証できない。
+
+## Windows 専用の手動確認（未実施）
+
+実入力は core.windows.windows_input() の with 内だけで使用する。pynput はキーボードとマウスの制御と F12 監視を一つの依存で扱えるため採用。監視はこのセッション内だけで、キー内容は記録しない。F12 自体は他アプリにも届き得る。
+
+1. 作業を保存し、他アプリを閉じて通常権限の空の端末にフォーカスする。次のコマンドを順に実行する。
+2. SEND を入力して Enter を押すと x を1回送り、ポインターを右に10 px 移動する。端末からフォーカスを移さない。
+3. 10秒以内に物理 F12 を押し、停止後のモード変更結果が False であることを確認する。入力欄の x を消し Enter で終了する。タイムアウトは成功扱いにしない。
+4. 長押し中の解放、同時押し、ドラッグ、スクロール、DPI・複数画面の挙動はこの確認の対象外。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m examples.manual_windows
+```
+
+## Windows 検証記録
+
+Windows 10.0.26300、Python 3.13.14。-S で外部パッケージを読み込まずに確認した。
+
+|実行コマンド|結果|
+|---|---|
+|python -S -m unittest discover -s tests -v|既存9件とフレーム順序・切断・取得時刻の回帰5件。F12 と Windows デバイスは代替オブジェクトで検証|
+|python -S -m examples.keyboard_example|両手の状態と押下・解放4件を記録|
+|python -S -m examples.mouse_example|変位と移動・押下・解放3件を記録|
+|.\.venv\Scripts\python.exe -m pip check|依存関係の不整合なし|
+
+仮想環境で pynput 1.8.2 の import、両 Controller の生成、F12 と対応キー名を確認。実機送信、実際のフック動作、カメラ認識は未検証。

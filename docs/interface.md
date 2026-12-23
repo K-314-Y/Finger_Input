@@ -2,7 +2,7 @@
 
 ## B・C の開始手順
 
-共通基盤を含む版が手元にあることを確認する。A の未コミット変更は別の PC から参照できない。main に統合後は各担当が自分のブランチに origin/main を取り込む。README だけの版では動かない。
+最初に [README のマージ手順](../README.md#共通基盤を取り込む手順merge) に沿って、共通基盤を自分の担当ブランチに取り込む。
 
 Windows、Python 3.11 以上（複数の解放失敗を ExceptionGroup で報告するため）。リポジトリ直下で実行する。仮データには pip、カメラ、MediaPipe は不要。
 
@@ -16,6 +16,91 @@ python -m unittest discover -s tests -v
 - C は examples/mouse_example.py を参考に palm_position と movement_delta を読み、画面用の整数に変換後に io.mouse_* を呼ぶ。delta が None なら移動しない。
 - サンプルのキーと移動量は API 確認用の固定値。指と文字の対応、感度、ジェスチャーは決めていない。
 - 統合時は A が一つの io とフレームを管理する。毎回 io.update(frame) を一度呼び、True の場合だけ該当モードの担当処理へ渡す。消失時にも空のフレームを渡す。
+
+## 担当別のコード例
+
+下の例はそれぞれ単独で実行できる。リポジトリ直下に Python ファイルとして保存して試す。どちらも PC に操作を送らない。
+
+|変数|何が入っているか|使い方|
+|---|---|---|
+|`frames`|仮の認識データを順番に作るオブジェクト|ループの外で一度作る。`frames.next(...)` で次の時刻に進む|
+|`frame`|1回分の認識結果。左右の手が同じ時刻に入る|`frame.left` が None なら左手は見えていない|
+|`io`|現在のモードと押下中のキー・ボタンを管理するオブジェクト|`io.state.mode` で現在のモードを確認できる|
+|`log`|テスト用の操作記録|`log.events` を見て意図した押下と解放が対になっているか確認する|
+
+初検出時は `tracking_reset=True` なので、最初の `io.update(frame)` は False になる。例では2回目に進むために新しいフレームを作っている。同じフレームを再送すると重複として拒否される。
+
+### B さん向け：左右の指を読む
+
+`frame.left.fingers.index` は「この時刻の → 左手の → 指の状態のうち → 人差し指」を表す。手があるか確かめてから指を読む。
+
+|親指|人差し指|中指|薬指|小指|
+|---|---|---|---|---|
+|`thumb`|`index`|`middle`|`ring`|`pinky`|
+
+```python
+from core.hand_state import FingerState, HandState
+from core.input_controller import InputController, Recorder
+from core.mock_data import MockFrames
+
+def read_fingers(frame, io):
+    if frame.left is None or frame.right is None:
+        io.release_all()
+        return
+    index = frame.left.fingers.index
+    thumb = frame.right.fingers.thumb
+    if index is None or thumb is None:
+        io.release_all()
+        return
+    print(index, thumb)  # True False
+    # ここで B が文字を決める。確定した瞬間だけ io.key_tap(key) を呼ぶ。
+
+frames = MockFrames()
+log = Recorder()
+with InputController(log) as io:
+    io.set_mode("keyboard")
+    for _ in range(2):
+        frame = frames.next(
+            left=HandState("left", FingerState(index=True)),
+            right=HandState("right", FingerState(thumb=False)),
+        )
+        if io.update(frame):
+            read_fingers(frame, io)
+```
+
+`thumb=False` は「曲げている」。`thumb=None` に変えると判定を保留し、何も表示しない。`if not thumb` は両方に当てはまるため、曲げだけを調べるときは `thumb is False` を使う。長押しには `key_press` と `key_release` を使う。
+
+### C さん向け：位置と移動量を読む
+
+例では右手を使う。左手を使う場合は仮データの `right=`、`"right"`、読み取り側の `frame.right` をすべて左手に揃える。
+
+```python
+from core.hand_state import HandState
+from core.input_controller import InputController, Recorder
+from core.mock_data import MockFrames
+
+def read_motion(frame, io):
+    hand = frame.right
+    if hand is None or hand.movement_delta is None:
+        io.release_all()
+        return
+    dx, dy = hand.movement_delta
+    print(hand.palm_position, dx, dy)  # (0.75, 0.25) 0.25 -0.25
+    # ここで C が移動量を整数の画面 px に変換し、io.mouse_move(px, py) を呼ぶ。
+
+frames = MockFrames()
+log = Recorder()
+with InputController(log) as io:
+    io.set_mode("mouse")
+    for point in [(0.5, 0.5), (0.75, 0.25)]:
+        frame = frames.next(right=HandState("right", palm_position=point))
+        if io.update(frame):
+            read_motion(frame, io)
+```
+
+この例では画像幅の 25% だけ右へ、高さの 25% だけ上へ動く。2点目も `(0.5, 0.5)` にすると移動量は `(0.0, 0.0)`（静止）になる。移動量が `None` なら比較できない。絶対位置を画面座標に変換して指定するときは `mouse_move_to(x, y)` を使う。
+
+**統合時**は A が `frames.next(...)` に相当する処理と `io.update(frame)` を担当する。B・C は上の `read_fingers` や `read_motion` に相当する関数で、渡された `frame` と `io` をそのまま使う。関数名は例であり、担当側で再度 `update` しない。
 
 ## 確定する受け渡し規約
 

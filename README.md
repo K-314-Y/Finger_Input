@@ -32,7 +32,49 @@ Finger_Inputは、PC内蔵カメラで手や指の動きを認識し、物理キ
 
 共通基盤と仮データでキーボード・マウスの開発を開始できます。カメラ認識と操作ジェスチャーは未実装です。
 
-## カメラなしで試す
+## B・C 担当の開発ガイド
+
+共通基盤のマージで、両手の認識結果を表す `HandFrame`、仮データを作る `MockFrames`、PC に送る予定の操作を記録する `Recorder` が使えるようになります。まず [変数の読み方と担当別のコード例](docs/interface.md#担当別のコード例) を確認してください。
+
+| 担当 | 最初に読む変数 | 動かすサンプル |
+| --- | --- | --- |
+| B（keyboard） | `frame.left.fingers` と `frame.right.fingers` で左右の指の状態を読む | [keyboard_example.py](examples/keyboard_example.py) |
+| C（mouse） | `frame.right.palm_position` で位置、`frame.right.movement_delta` で前回からの移動量を読む | [mouse_example.py](examples/mouse_example.py) |
+
+### 共通基盤を取り込む手順（Merge）
+
+`git merge origin/main` は、取得済みの `main` の変更を**現在選択しているブランチ**に取り込みます。ローカルの `main` を切り替え先にする必要はありません。
+
+1. A が `basement` → `main` の Pull Request（PR）で共通基盤を統合します。
+2. B・C はリポジトリ直下で次を実行します。未コミットの変更があれば、先に作業を保存してから進めてください。
+
+```powershell
+git status -sb
+git fetch origin
+git ls-tree --name-only origin/main -- core examples
+```
+
+`core` と `examples` が表示されたら、**自分の担当のコマンドだけ**を実行します。初回でローカルブランチがない場合は、下の `git switch` を B は `git switch -c keyboard --track origin/keyboard`、C は `git switch -c mouse --track origin/mouse` に置き換えます。
+
+**B さん（keyboard）**
+
+```powershell
+git switch keyboard
+if ((git branch --show-current) -eq 'keyboard') { git merge origin/main }
+```
+
+**C さん（mouse）**
+
+```powershell
+git switch mouse
+if ((git branch --show-current) -eq 'mouse') { git merge origin/main }
+```
+
+競合した場合は `git status` で対象を確認し、両方の変更を残す方法を担当者と相談してください。マージ中に取り込みを中止する場合は `git merge --abort` を使います。
+
+**まだ main に入っていない場合**は、作業ツリーがクリーンな状態で `git switch --detach origin/basement` を実行し、下のサンプルだけを試せます。確認後は `git switch -` で元のブランチに戻ります。この確認中に実装やコミットは行いません。
+
+### カメラなしで試す
 
 Python 3.11 以上でリポジトリ直下から実行してください。追加パッケージは不要です。サンプルは操作を記録するだけです。
 
@@ -42,4 +84,6 @@ python -m examples.mouse_example
 python -m unittest discover -s tests -v
 ```
 
-[共有仕様・安全機能・検証手順](docs/interface.md) を参照してください。
+担当機能の実装後は、テスト結果を添えて B は `keyboard` → `main`、C は `mouse` → `main` の PR を作成します。GitHub では統合先の **base** を `main`、変更元の **compare** を自分の担当ブランチにします。レビュー後に A が統合します。
+
+詳細は [共有仕様・安全機能・検証手順](docs/interface.md) を参照してください。

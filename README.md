@@ -13,9 +13,9 @@ Finger_Inputは、PC内蔵カメラで手や指の動きを認識し、物理キ
 ## 開発環境
 
 - OS: Windows
-- 言語: Python
+- チーム推奨環境: Python 3.13（Windows x64、3.13.14 で検証）
 - 使用機器: PC内蔵カメラ
-- 使用予定ライブラリ: MediaPipe、OpenCVなど
+- カメラ認識: MediaPipe Hand Landmarker、OpenCV
 
 ## 担当・ブランチ
 
@@ -30,7 +30,50 @@ Finger_Inputは、PC内蔵カメラで手や指の動きを認識し、物理キ
 
 ## 開発状況
 
-共通基盤と仮データでキーボード・マウスの開発を開始できます。カメラ認識と操作ジェスチャーは未実装です。
+カメラで手の骨格と指の状態を確認できます。キーボード・マウスの操作ジェスチャーは開発中です。
+
+## チーム共通のセットアップ
+
+Windows の PowerShell でリポジトリ直下から実行します。既に Python 3.13 の `.venv` がある場合は1行目を省略してください。別バージョンの環境は上書きせず、新しい仮想環境名に読み替えてください。
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+`requirements-dev.txt` は実入力用の `requirements.txt` と認識用の `requirements-camera.txt` を読み込み、間接依存も固定します。仮データだけなら追加インストール不要です。
+
+## 担当別のカメラテスト
+
+自分の担当のコマンドを1つだけ実行します。終了はプレビュー上で Q または Esc です。
+
+|担当|PowerShell での起動コマンド|画面下部の読み方|
+|---|---|---|
+|B| `.\.venv\Scripts\python.exe -m examples.keyboard_camera` |L と R は本人の左右。親指から小指の順に、1 は伸び、0 は曲げ、? は不明|
+|C| `.\.venv\Scripts\python.exe -m examples.mouse_camera` |左右の掌の変位 dx,dy。右・下が正。単位は画像の幅と高さに対する比率。n/a は比較不能|
+
+手を映して READY になったらプレビュー上で **T** を押してください。B は a の押下・解放、C は (10, -10) の移動を記録し、画面に最後の操作、端末に直近の操作が出ます。WAIT 中はテスト操作を受け付けません。T は動作確認専用で、指と操作の割り当てはありません。両コマンドとも `Recorder` だけを使います。
+
+自分の処理を試す場合は [担当関数の指定方法](docs/interface.md#担当関数の指定方法) を参照してください。
+
+## カメラで手を確認する
+
+骨格表示だけを試す場合は次を実行します。モデル取得、カメラ番号、終了方法は担当別テストでも共通です。
+
+```powershell
+.\.venv\Scripts\python.exe -m examples.camera_preview
+```
+
+初回は [Google のモデル](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) を取得し、SHA-256 を確認して `.models` に保存します。カメラ映像は PC 内で処理し、録画や外部送信は行いません。キーやマウスの自動入力もありません。
+
+1. 明るい場所で、手首から指先まで画面に入れてください。鏡像に骨格21点と左右のラベルが重なります。
+2. 片手ずつ開いたり握ったりして、右欄の LEFT（本人の左手）と RIGHT（右手）を確認します。数値は掌の位置です。Straight は伸び、Bent は曲げ、? は判定保留、No hand は未検出です。
+3. 両手を離して映し、片方を画面外に出すと、その手の表示が消えるか確認してください。
+4. プレビューを選択して Q または Esc で終了します。端末には総フレーム数、手を検出したフレーム数、両手を検出したフレーム数が出ます。
+
+カメラが開かない場合は、他のカメラアプリを閉じ、Windows のカメラ設定でデスクトップアプリのアクセスを確認します。別のカメラを試す場合は起動コマンドの末尾に `--camera 1` を付けます。短時間の確認には `--frames 300` を指定できます。
 
 ## B・C 担当の開発ガイド
 

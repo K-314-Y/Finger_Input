@@ -131,7 +131,7 @@ core.hand_state のデータ型と以下の公開名を認識エンジン差し�
 ||finger_contacts|FingerContacts|親指の先と他の4指の先の接触推定。既存の位置引数を維持するため末尾に追加。省略時は全組が None|
 ||contact_distances|dict[str, float]?|接触判定の調整用に末尾へ追加。キーは FingerContacts の各フィールド名。計算できない組は省略、全組不明なら None|
 |FingerContacts|thumb_index, thumb_middle, thumb_ring, thumb_pinky|bool?|順に人差し指、中指、薬指、小指。True は接触推定、False は離れ、None は不明|
-||palm_position|tuple[float, float]?|フレーム内の掌中心の絶対位置 (x,y)|
+||palm_position|tuple[float, float]?|フレーム内の掌中心の絶対位置 (x,y)。カメラ認識時は平滑化済み|
 ||movement_delta|tuple[float, float]?|同じ手の前フレームからの変位 (dx,dy)|
 ||is_stable|bool?|指の形が安定したか|
 ||stable_duration_ms|int?|同じ形の継続時間 ms|
@@ -169,7 +169,9 @@ On/Off は暫定で 0.35 以下を接触、0.44 以上を離れ、その間は�
 
 [起動方法](../README.md#カメラで手を確認する)。`examples/camera_preview.py` が鏡像にしてから MediaPipe に渡す。鏡像ではモデルの左右分類が逆になるため、`HandTracker.convert(result, timestamp_ms, mirrored=True)` が左右ラベルだけを補正する。座標・変位は再反転しない。既に本人基準のラベルを渡す場合は従来どおり引数を省略する。左右は画面上の位置で決めない。
 
-- 骨格は手首（0）、親指から小指の順に各4点（1～20）。z は手首基準で手前が負、画像幅相当の相対単位。掌中心は手首と親指以外の付け根（0, 5, 9, 13, 17）の x, y の平均。
+- 骨格は手首（0）、親指から小指の順に各4点（1～20）。z は手首基準で手前が負、画像幅相当の相対単位。掌中心の測定値は手首と親指以外の付け根（0, 5, 9, 13, 17）の x, y の平均。
+- カメラの微小な揺れを抑えるため、左右の掌を別々に、経過時間に応じて指数平滑化する。前回の出力と測定値との距離が大きいほど新しい値を優先し、正規化座標で距離 0.02 以上なら測定値をそのまま使う。小さな動きには追従の遅れが生じる。初回と追跡リセット時は履歴を使わない。
+- movement_delta は平滑化後の palm_position 同士の差。指の骨格・角度・接触判定や MockFrames は補正対象外。マウス感度と操作の判定は引き続き C が調整する。
 - 左右の分類スコアが 0.6 未満なら採用しない。同じ側に複数の候補があれば最高スコアを採用。初回、消失後、前回から 500 ms 超のときは tracking_reset=True、movement_delta=None。
 - finger_angles は各指4点のうち中央2関節の内角を付け根側から順に格納する。MediaPipe の3次元ワールド座標から計算し、小さい方が145度以上なら伸び、130度以下なら曲げ、間は None。ワールド座標がなければ角度も指の状態も不明。閾値は暫定で、親指の向きや指の重なりによって誤判定があり得る。
 - is_stable と stable_duration_ms は未実装のため None。実際の操作に使う前に左右判定や安定性の確認が必要。

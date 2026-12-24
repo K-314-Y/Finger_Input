@@ -13,6 +13,45 @@ def result(*hands):
 
 
 class RecognitionTests(unittest.TestCase):
+    def test_palm_jitter_and_independent_motion(self):
+        tracker = HandTracker()
+        tracker.convert(result(("Left", .25, .9), ("Right", .75, .9)), 0)
+        for i in range(1, 31):
+            raw = .25 + (-1)**i * .002
+            frame = tracker.convert(result(("Left", raw, .9), ("Right", .75, .9)), 33*i)
+            self.assertLess(abs(frame.left.palm_position[0] - .25), .001)
+            self.assertEqual(frame.left.landmarks[0][0], raw)
+            self.assertEqual(frame.right.movement_delta, (0, 0))
+
+    def test_slow_motion_tracks_and_fast_motion_has_no_lag(self):
+        tracker = HandTracker()
+        tracker.convert(result(("Right", .3, .9)), 0)
+        total = 0
+        for i in range(1, 61):
+            x = .3 + i * .001
+            hand = tracker.convert(result(("Right", x, .9)), 33*i).right
+            self.assertGreater(hand.movement_delta[0], 0)
+            self.assertLess(abs(hand.palm_position[0] - x), .002)
+            total += hand.movement_delta[0]
+        self.assertAlmostEqual(total, hand.palm_position[0] - .3)
+        fast = tracker.convert(result(("Right", .45, .9)), 2013).right
+        self.assertAlmostEqual(fast.palm_position[0], .45)
+
+    def test_elapsed_time_and_reset(self):
+        def step(ms):
+            tracker = HandTracker()
+            tracker.convert(result(("Right", .5, .9)), 0)
+            return tracker.convert(result(("Right", .504, .9)), ms).right
+
+        self.assertLess(step(16).palm_position[0], step(66).palm_position[0])
+        self.assertIsNone(step(501).movement_delta)
+        tracker = HandTracker()
+        tracker.convert(result(("Right", .5, .9)), 0)
+        tracker.convert(result(), 33)
+        hand = tracker.convert(result(("Right", .504, .9)), 66).right
+        self.assertAlmostEqual(hand.palm_position[0], .504)
+        self.assertIsNone(hand.movement_delta)
+
     def test_mirror_corrects_labels_without_reversing_motion(self):
         tracker = HandTracker()
         first = tracker.convert(result(("Left", .75, .9)), 10, mirrored=True)

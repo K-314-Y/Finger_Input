@@ -3,7 +3,8 @@ import argparse
 import hashlib
 from functools import lru_cache
 from pathlib import Path
-from time import monotonic_ns, perf_counter
+from time import perf_counter
+from contextlib import nullcontext
 from urllib.request import urlopen
 
 import cv2
@@ -208,14 +209,13 @@ def run(index, limit, trial=None, *, device="auto", live_mouse=None, settings=No
         except BaseException:
             camera.release()
             raise
-        with LatestFrame(camera) as stream:
+        session = settings.session(live_mouse or trial.io) if settings else nullcontext()
+        with LatestFrame(camera) as stream, session:
             _preview(stream, model, tracker, limit, trial, live_mouse, settings)
 
 
 def _preview(stream, model, tracker, limit, trial, live_mouse, settings):
-    if settings:
-        from mouse.handler import interpolate_mouse, pause_mouse
-        mouse_io = live_mouse if live_mouse is not None else trial.io
+    lock = settings.cursor.lock if settings else nullcontext()
     count = seen = both = 0
     total = 0
     start = None
@@ -237,16 +237,21 @@ def _preview(stream, model, tracker, limit, trial, live_mouse, settings):
             both += bool(frame.left and frame.right)
             if live_mouse is not None and not live_mouse.state.running:
                 break
-            if settings and settings.editing:
-                footer = ("PAUSED / Mouse settings", "+/-: Adjust    R: Reset    Enter: Save    Esc: Cancel")
-            elif live_mouse is not None:
-                ready = live_mouse.update(frame, camera_connected=True)
-                status = settings.handle(frame, live_mouse) if ready else "WAIT"
-                footer = (f"LIVE MOUSE / {status} / {settings.speed:g}x / F12: stop",
-                          "Peace: move / Thumb + index: click or drag / Thumb + middle: right click")
-            else:
-                footer = trial.update(frame) if trial else ()
-            canvas = render(image, frame, footer)
+            with lock:
+                ready = False
+                if settings and settings.editing:
+                    footer = ("PAUSED / Mouse settings", "Tab: Switch   +/-: Adjust   R: Reset   Enter: Save   Esc: Cancel")
+                elif live_mouse is not None:
+                    ready = live_mouse.update(frame, camera_connected=True)
+                    status = settings.handle(frame, live_mouse) if ready else "WAIT"
+                    footer = (f"LIVE MOUSE / {status} / Cursor {settings.speed:g}x / Scroll {settings.scroll_speed:g}x / F12: stop",
+                              "Peace: move / Index: left or drag / Middle: right / Both: scroll")
+                else:
+                    footer = trial.update(frame) if trial else ()
+                    ready = trial.ready if trial else False
+                if settings and not ready and not settings.editing:
+                    settings.pause()
+            canvas = render(image, settings.preview(frame) if settings else frame, footer)
             if settings:
                 settings.draw(canvas, FONT, SMALL, JP)
             cv2.imshow(TITLE, canvas)
@@ -262,14 +267,9 @@ def _preview(stream, model, tracker, limit, trial, live_mouse, settings):
                 break
             if cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE) < 1:
                 break
-            if settings:
-                if settings.editing:
-                    pause_mouse(mouse_io)
-                else:
-                    interpolate_mouse(mouse_io, frame.frame_id, monotonic_ns() // 1_000_000)
     finally:
         if settings:
-            pause_mouse(mouse_io)
+            settings.pause()
         cv2.destroyAllWindows()
         if count:
             print(f"FPS: {count / (perf_counter()-start):.1f}, "

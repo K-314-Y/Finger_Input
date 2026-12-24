@@ -1,4 +1,5 @@
 """Mouse sensitivity controls drawn in the camera preview's side panel."""
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -6,27 +7,39 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from mouse.handler import handle_mouse
+from mouse.cursor import Cursor
+from mouse.handler import (DEFAULT_ACCELERATION, DEFAULT_STABILIZATION,
+                           display_frame, handle_mouse, pause_mouse)
 
 PREFERENCE = Path(__file__).resolve().parents[1] / ".mouse-sensitivity"
-MIN_SPEED, MAX_SPEED = 0.1, 10.0
-TRACK = (32, 228, 332, 260)
+DEFAULTS = (1.0, 1.0, DEFAULT_ACCELERATION, DEFAULT_STABILIZATION)
+RANGES = ((0.1, 10.0), (0.1, 10.0), (0.0, 1.0), (0.0, 1.0))
+TRACK = (32, 235, 332, 265)
 OPEN = (202, 5, 352, 39)
-MINUS = (24, 166, 76, 210)
-PLUS = (288, 166, 340, 210)
+TABS = ((20, 102, 178, 141), (186, 102, 344, 141),
+        (20, 147, 178, 186), (186, 147, 344, 186))
+MINUS = (24, 195, 76, 232)
+PLUS = (288, 195, 340, 232)
 RESET = (93, 302, 271, 340)
 CANCEL = (22, 386, 158, 432)
 SAVE = (170, 386, 342, 432)
 
 
-def read_speed(path):
+def read_speeds(path):
+    # Previous versions stored one or two sensitivity values.
+    speeds = list(DEFAULTS)
     try:
-        value = float(path.read_text(encoding="utf-8"))
-        if MIN_SPEED <= value <= MAX_SPEED:
-            return value
-    except (OSError, ValueError):
-        pass
-    return 1.0
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return speeds
+    for i, line in enumerate(lines[:len(DEFAULTS)]):
+        try:
+            value = float(line)
+        except ValueError:
+            continue
+        if RANGES[i][0] <= value <= RANGES[i][1]:
+            speeds[i] = value
+    return speeds
 
 
 def inside(box, x, y):
@@ -37,31 +50,66 @@ def inside(box, x, y):
 class MouseSettings:
     def __init__(self, speed=None, path=PREFERENCE):
         self.path = path
-        self.speed = read_speed(path) if speed is None else speed
+        self.speed, self.scroll_speed, self.acceleration, self.stabilization = read_speeds(path)
+        if speed is not None:
+            self.speed = speed
+        self.tab = 0
         self.editing = False
         self.dragging = False
         self.error = False
         self.offset = 0
+        self.cursor = None
+
+    @contextmanager
+    def session(self, io):
+        with Cursor(io) as cursor:
+            self.cursor = cursor
+            try:
+                yield
+            finally:
+                self.pause()
+                self.cursor = None
+
+    def pause(self):
+        if self.cursor:
+            with self.cursor.lock:
+                self.cursor.cancel()
+                pause_mouse(self.cursor.io)
+
+    def preview(self, frame):
+        return display_frame(self.cursor.io, frame)
 
     def handle(self, frame, io):
-        return handle_mouse(frame, io, sensitivity=self.speed)
+        status = handle_mouse(frame, io, sensitivity=self.speed,
+                              scroll_sensitivity=self.scroll_speed, cursor=self.cursor,
+                              acceleration=self.acceleration, stabilization=self.stabilization)
+        if self.cursor and status not in ("MOVE", "DRAG"):
+            self.cursor.cancel()
+        return status
 
     def open(self):
-        self.draft = self.speed
+        self.pause()
+        self.tab = 0
+        self.drafts = [self.speed, self.scroll_speed, self.acceleration, self.stabilization]
         self.editing = True
         self.dragging = self.error = False
 
     def save(self):
         try:
-            self.path.write_text(str(self.draft), encoding="utf-8")
+            self.path.write_text("\n".join(map(str, self.drafts)), encoding="utf-8")
         except OSError:
             self.error = True
             return
-        self.speed = self.draft
+        self.speed, self.scroll_speed, self.acceleration, self.stabilization = self.drafts
         self.editing = False
 
+    @property
+    def draft(self):
+        return self.drafts[self.tab]
+
     def adjust(self, value):
-        self.draft = max(MIN_SPEED, min(MAX_SPEED, round(value, 1)))
+        low, high = RANGES[self.tab]
+        self.drafts[self.tab] = max(low, min(high, round(value, 1)))
 
     def key(self, key):
         if not self.editing:
@@ -70,12 +118,15 @@ class MouseSettings:
             self.open()
         elif key == 27:
             self.editing = False
+        elif key == 9:
+            self.dragging = False
+            self.tab = (self.tab + 1) % len(TABS)
         elif key in (10, 13):
             self.save()
         elif key in (ord("+"), ord("="), ord("-")):
             self.adjust(self.draft + (-0.1 if key == ord("-") else 0.1))
         elif key in (ord("r"), ord("R")):
-            self.adjust(1.0)
+            self.adjust(DEFAULTS[self.tab])
         else:
             return False
         return True
@@ -90,30 +141,35 @@ class MouseSettings:
                     self.open()
                 return
             self.dragging = inside(TRACK, x, y)
+            for i, box in enumerate(TABS):
+                if inside(box, x, y):
+                    self.tab = i
+                    return
             if inside(MINUS, x, y):
                 self.adjust(self.draft - 0.1)
             elif inside(PLUS, x, y):
                 self.adjust(self.draft + 0.1)
             elif inside(RESET, x, y):
-                self.adjust(1.0)
+                self.adjust(DEFAULTS[self.tab])
             elif inside(CANCEL, x, y):
                 self.editing = False
             elif inside(SAVE, x, y):
                 self.save()
         if self.editing and self.dragging:
-            self.adjust(MIN_SPEED + (MAX_SPEED - MIN_SPEED) * (x - TRACK[0]) / (TRACK[2] - TRACK[0]))
+            low, high = RANGES[self.tab]
+            self.adjust(low + (high - low) * (x - TRACK[0]) / (TRACK[2] - TRACK[0]))
 
     def draw(self, canvas, font, small, jp):
         self.offset = canvas.shape[1] - 364
         value = self.draft if self.editing else self.speed
-        panel = _panel(self.editing, value, self.error, font, small, jp)
+        panel = _panel(self.editing, value, self.tab, self.error, font, small, jp)
         if self.editing:
             canvas[len(panel):540, self.offset:] = (32, 26, 21)
         canvas[:len(panel), self.offset:] = panel
 
 
 @lru_cache(maxsize=4)
-def _panel(editing, value, error, font, small, jp):
+def _panel(editing, value, tab, error, font, small, jp):
     image = Image.new("RGB", (364, 450 if editing else 62), "#151a20")
     draw = ImageDraw.Draw(image)
     mint, white, muted = "#72e3c2", "#f4f7fb", "#afbfce"
@@ -133,16 +189,20 @@ def _panel(editing, value, error, font, small, jp):
         label(182, 34, "マウス設定" if jp else "Mouse settings", font)
         label(182, 68, "ジェスチャー操作を一時停止中" if jp else "Gestures paused", small, mint)
         draw.rounded_rectangle((12, 98, 351, 354), radius=16, fill="#1d2833")
-        label(182, 132, "カーソル感度" if jp else "Cursor sensitivity", font)
+        names = (("カーソル感度", "スクロール感度", "マウス加速", "手ブレ補正") if jp else
+                 ("Cursor speed", "Scroll speed", "Acceleration", "Stabilization"))
+        for i, box in enumerate(TABS):
+            button(box, names[i], tab == i)
         button(MINUS, "-")
         button(PLUS, "+")
-        label(182, 188, f"{value:g}x", font, mint)
-        x = round(32 + 300 * (value - MIN_SPEED) / (MAX_SPEED - MIN_SPEED))
-        draw.line((32, 244, 332, 244), fill="#475866", width=6)
-        draw.line((32, 244, x, 244), fill=mint, width=6)
-        draw.ellipse((x-9, 235, x+9, 253), fill=mint)
-        label(62, 273, "0.1x", small, muted)
-        label(302, 273, "10x", small, muted)
+        low, high = RANGES[tab]
+        label(182, 214, f"{value:g}x" if tab < 2 else f"{value:.0%}", font, mint)
+        x = round(32 + 300 * (value - low) / (high - low))
+        draw.line((32, 250, 332, 250), fill="#475866", width=6)
+        draw.line((32, 250, x, 250), fill=mint, width=6)
+        draw.ellipse((x-9, 241, x+9, 259), fill=mint)
+        label(62, 277, "0.1x" if tab < 2 else "OFF", small, muted)
+        label(302, 277, "10x" if tab < 2 else "100%", small, muted)
         button(RESET, "標準に戻す [R]" if jp else "Reset [R]")
         if error:
             label(182, 370, "保存できませんでした" if jp else "Save failed", small, "#ff9797")

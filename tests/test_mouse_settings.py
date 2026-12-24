@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from core.hand_state import FingerState, HandState
+from core.hand_state import FingerContacts, FingerState, HandState
 from core.input_controller import InputController, Recorder
 from core.mock_data import MockFrames
 
@@ -55,24 +55,38 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(s.error and s.editing)
         self.assertEqual(s.speed, 1)
 
-    def test_paused_input_and_resuming_with_new_speed(self):
+    def run_preview(self, hands, keys):
         import numpy as np
         from examples import camera_preview as preview
 
         frames = MockFrames()
         log = Recorder()
-        hand = HandState("right", FingerState(None, True, True, False, False),
-                         movement_delta=(0.1, 0))
+        samples = iter(hands)
         with (InputController(log, clock_ms=lambda: frames.previous.timestamp_ms) as io,
               patch.object(preview, "detector"), patch.object(preview, "cv2") as cv,
-              patch.object(preview, "detect", side_effect=lambda *args: frames.next(right=hand)),
+              patch.object(preview, "detect", side_effect=lambda *args: frames.next(right=next(samples))),
               patch.object(preview, "render", return_value=np.zeros((502, 1004, 3), dtype=np.uint8))):
             io.set_mode("mouse")
             cv.VideoCapture.return_value.get.return_value = 640
             cv.VideoCapture.return_value.read.return_value = True, np.zeros((480, 640, 3))
             cv.flip.side_effect = lambda image, axis: image
             cv.getWindowProperty.return_value = 1
-            cv.waitKey.side_effect = [-1, -1, ord("s"), ord("+"), 13, -1, ord("q")]
-            preview.run(0, 7, live_mouse=io, settings=self.settings)
+            cv.waitKey.side_effect = keys
+            preview.run(0, len(keys), live_mouse=io, settings=self.settings)
             cv.setMouseCallback.assert_called_once()
-        self.assertEqual(log.events, [("mouse_move", 192, 0), ("mouse_move", 211, 0)])
+            return list(log.events)
+
+    def test_paused_input_and_resuming_with_new_speed(self):
+        hand = HandState("right", FingerState(None, True, True, False, False),
+                         movement_delta=(0.1, 0))
+        events = self.run_preview([hand] * 7, [-1, -1, ord("s"), ord("+"), 13, -1, ord("q")])
+        self.assertEqual(events, [("mouse_move", 192, 0), ("mouse_move", 211, 0)])
+
+    def test_opening_settings_drops_drag_and_requires_new_peace(self):
+        peace = HandState("right", FingerState(None, True, True, False, False))
+        pinch = HandState("right", finger_contacts=FingerContacts(True, False),
+                          movement_delta=(0.05, 0))
+        events = self.run_preview([peace, peace] + [pinch] * 5,
+                                  [-1, -1, -1, ord("s"), 27, -1, ord("q")])
+        self.assertEqual(events, [("mouse_press", "left"), ("mouse_move", 96, 0),
+                                  ("mouse_release", "left")])

@@ -183,6 +183,9 @@ def _configure_capture(camera):
 
 
 def run(index, limit, trial=None, *, live_mouse=None, settings=None):
+    if settings:
+        from mouse.handler import interpolate_mouse, pause_mouse
+        mouse_io = live_mouse if live_mouse is not None else trial.io
     tracker = HandTracker()
     count = seen = both = 0
     with detector() as model:
@@ -215,7 +218,7 @@ def run(index, limit, trial=None, *, live_mouse=None, settings=None):
                     ready = live_mouse.update(frame, camera_connected=True)
                     status = settings.handle(frame, live_mouse) if ready else "WAIT"
                     footer = (f"LIVE MOUSE / {status} / {settings.speed:g}x / F12: stop",
-                              "Peace: move / Bend index: left click / Bend middle: right click")
+                              "Peace: move / Thumb + index: click or drag / Thumb + middle: right click")
                 else:
                     footer = trial.update(frame) if trial else ()
                 canvas = render(image, frame, footer)
@@ -234,7 +237,14 @@ def run(index, limit, trial=None, *, live_mouse=None, settings=None):
                     break
                 if cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE) < 1:
                     break
+                if settings:
+                    if settings.editing:
+                        pause_mouse(mouse_io)
+                    else:
+                        interpolate_mouse(mouse_io, frame.frame_id, monotonic_ns() // 1_000_000)
         finally:
+            if settings:
+                pause_mouse(mouse_io)
             camera.release()
             cv2.destroyAllWindows()
             print(f"Frames: {count}, with hands: {seen}, both sides: {both}")

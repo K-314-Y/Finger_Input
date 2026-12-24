@@ -16,6 +16,14 @@ class FingerState:
 
 
 @dataclass(frozen=True)
+class FingerContacts:
+    thumb_index: bool | None = None
+    thumb_middle: bool | None = None
+    thumb_ring: bool | None = None
+    thumb_pinky: bool | None = None
+
+
+@dataclass(frozen=True)
 class HandState:
     handedness: Side
     fingers: FingerState = field(default_factory=FingerState)
@@ -26,6 +34,8 @@ class HandState:
     is_stable: bool | None = None
     stable_duration_ms: int | None = None
     tracking_reset: bool | None = None
+    finger_contacts: FingerContacts = field(default_factory=FingerContacts)
+    contact_distances: dict[str, float] | None = None
 
     def __post_init__(self):
         if self.landmarks is not None and len(self.landmarks) != 21:

@@ -11,7 +11,7 @@ import mediapipe as mp
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from core.recognition import FINGERS, HandTracker
+from core.recognition import CONTACT_LIMITS, CONTACT_TIPS, FINGERS, HandTracker
 from .camera_trial import CameraTrial, load_handler
 
 MODEL = Path(__file__).resolve().parents[1] / ".models" / "hand_landmarker.task"
@@ -51,9 +51,9 @@ HEADER = _header()
 
 
 @lru_cache(maxsize=128)
-def finger_panel(fingers):
+def finger_panel(fingers, contacts=None):
     """Cache the state display separately from the continuously moving palm."""
-    panel = Image.new("RGB", (PANEL_WIDTH, 132), (21, 26, 32))
+    panel = Image.new("RGB", (PANEL_WIDTH, 158), (21, 26, 32))
     draw = ImageDraw.Draw(panel)
     if fingers is None:
         draw.text((18, 10), "手を検出していません" if JP else "No hand",
@@ -79,6 +79,18 @@ def finger_panel(fingers):
             draw.text((x, 61), name, anchor="mm", font=SMALL, fill="#eef2f6")
             draw.text((x, 87), labels[state],
                       anchor="mm", font=SMALL, fill=color)
+        if contacts is not None:
+            draw.text((12, 133), "親指と" if JP else "Thumb", font=SMALL,
+                      anchor="lm", fill="white")
+            for i, pair in enumerate(CONTACT_TIPS, 1):
+                state = getattr(contacts, pair)
+                label = {True: "接触", False: "離れ", None: "不明"} if JP else {
+                    True: "Touch", False: "Apart", None: "?"}
+                x = 50 + 66 * i
+                if state is True:
+                    draw.rounded_rectangle((x-31, 117, x+31, 149), radius=6, fill="#ffda61")
+                draw.text((x, 133), label[state], font=SMALL, anchor="mm",
+                          fill="#151a20" if state is True else "#abb6c4")
     return cv2.cvtColor(np.asarray(panel), cv2.COLOR_RGB2BGR)
 
 
@@ -103,12 +115,12 @@ def detector():
 def detect(model, tracker, image, timestamp):
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     source = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-    return tracker.convert(model.detect_for_video(source, timestamp), timestamp)
+    return tracker.convert(model.detect_for_video(source, timestamp), timestamp, mirrored=True)
 
 
 def render(image, frame, footer=()):
     height, width = image.shape[:2]
-    bottom = max(450, height)
+    bottom = max(540, height)
     canvas = cv2.copyMakeBorder(image, 0, bottom - height + 26 * len(footer), 0, PANEL_WIDTH,
                                 cv2.BORDER_CONSTANT, value=(32, 26, 21))
 
@@ -119,9 +131,9 @@ def render(image, frame, footer=()):
     x = width + 18
     canvas[:40, width:] = HEADER
     text("Preview only   /   Q or Esc to exit", x, 54, size=0.42)
-    for side, color, top in [("left", (203, 230, 68), 92), ("right", (80, 175, 255), 270)]:
+    for side, color, top in [("left", (203, 230, 68), 82), ("right", (80, 175, 255), 316)]:
         hand = getattr(frame, side)
-        panel = finger_panel(hand.fingers if hand else None)
+        panel = finger_panel(hand.fingers, hand.finger_contacts) if hand else finger_panel(None)
         canvas[top+5:top+5+len(panel), width:] = panel
         text(side.upper(), x, top, color, 0.62)
         if hand is None:
@@ -140,9 +152,34 @@ def render(image, frame, footer=()):
                 tip = points[4 * i]
                 cv2.circle(canvas, tip, 10, (20, 20, 20), 5, cv2.LINE_AA)
                 cv2.circle(canvas, tip, 10, BENT[::-1], 3, cv2.LINE_AA)
+        text("Dist", x, top + 178, size=0.42)
+        text("On/Off", x, top + 198, size=0.39)
+        for i, (pair, tip) in enumerate(CONTACT_TIPS.items(), 1):
+            ratio = (hand.contact_distances or {}).get(pair)
+            on, off = CONTACT_LIMITS[pair]
+            col = width + 50 + 66 * i
+            text("--" if ratio is None else f"{ratio:.3f}", col-21, top+178, size=0.42)
+            text(f"{on:.2f}/{off:.2f}", col-29, top+198, (165, 155, 145), 0.34)
+            if getattr(hand.finger_contacts, pair) is True:
+                cv2.line(canvas, points[4], points[tip], (97, 218, 255), 3, cv2.LINE_AA)
+                for pt in (points[4], points[tip]):
+                    cv2.circle(canvas, pt, 6, (97, 218, 255), -1, cv2.LINE_AA)
     for row, line in enumerate(footer):
         text(line, 14, bottom + 18 + 26 * row, size=0.47)
     return canvas
+
+
+def _configure_capture(camera):
+    width, height = cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT
+    original = (camera.get(width), camera.get(height))
+    if original[0] <= 1280 or original[1] < 720:
+        return
+    camera.set(width, 1280)
+    camera.set(height, 720)
+    # Some drivers silently select a nearby mode with a different aspect ratio.
+    if (camera.get(width), camera.get(height)) != (1280, 720):
+        camera.set(width, original[0])
+        camera.set(height, original[1])
 
 
 def run(index, limit, trial=None, *, live_mouse=None, settings=None):
@@ -155,6 +192,7 @@ def run(index, limit, trial=None, *, live_mouse=None, settings=None):
                 camera.open(index)
             if not camera.isOpened():
                 raise RuntimeError("Cannot open camera. Check Windows permissions or --camera 1.")
+            _configure_capture(camera)
             while True:
                 ok, image = camera.read()
                 timestamp = monotonic_ns() // 1_000_000
@@ -162,9 +200,9 @@ def run(index, limit, trial=None, *, live_mouse=None, settings=None):
                     raise RuntimeError("Camera disconnected or frame unavailable.")
                 if timestamp <= tracker.previous.timestamp_ms:
                     continue
-                image = cv2.flip(image, 1)
                 if image.shape[1] > 960:
                     image = cv2.resize(image, (960, round(960 * image.shape[0] / image.shape[1])))
+                image = cv2.flip(image, 1)
                 frame = detect(model, tracker, image, timestamp)
                 count += 1
                 seen += bool(frame.left or frame.right)

@@ -68,6 +68,7 @@ class SettingsTests(unittest.TestCase):
               patch.object(preview, "detect", side_effect=lambda *args: frames.next(right=hand)),
               patch.object(preview, "render", return_value=np.zeros((502, 1004, 3), dtype=np.uint8))):
             io.set_mode("mouse")
+            cv.VideoCapture.return_value.get.return_value = 640
             cv.VideoCapture.return_value.read.return_value = True, np.zeros((480, 640, 3))
             cv.flip.side_effect = lambda image, axis: image
             cv.getWindowProperty.return_value = 1

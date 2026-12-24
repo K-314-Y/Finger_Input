@@ -107,6 +107,8 @@ class MouseSettings:
         self.offset = canvas.shape[1] - 364
         value = self.draft if self.editing else self.speed
         panel = _panel(self.editing, value, self.error, font, small, jp)
+        if self.editing:
+            canvas[len(panel):540, self.offset:] = (32, 26, 21)
         canvas[:len(panel), self.offset:] = panel
 
 

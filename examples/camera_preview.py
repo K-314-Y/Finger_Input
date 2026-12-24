@@ -169,6 +169,19 @@ def render(image, frame, footer=()):
     return canvas
 
 
+def _configure_capture(camera):
+    width, height = cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT
+    original = (camera.get(width), camera.get(height))
+    if original[0] <= 1280 or original[1] < 720:
+        return
+    camera.set(width, 1280)
+    camera.set(height, 720)
+    # Some drivers silently select a nearby mode with a different aspect ratio.
+    if (camera.get(width), camera.get(height)) != (1280, 720):
+        camera.set(width, original[0])
+        camera.set(height, original[1])
+
+
 def run(index, limit, trial=None):
     tracker = HandTracker()
     count = seen = both = 0
@@ -179,6 +192,7 @@ def run(index, limit, trial=None):
                 camera.open(index)
             if not camera.isOpened():
                 raise RuntimeError("Cannot open camera. Check Windows permissions or --camera 1.")
+            _configure_capture(camera)
             while True:
                 ok, image = camera.read()
                 timestamp = monotonic_ns() // 1_000_000
@@ -186,9 +200,9 @@ def run(index, limit, trial=None):
                     raise RuntimeError("Camera disconnected or frame unavailable.")
                 if timestamp <= tracker.previous.timestamp_ms:
                     continue
-                image = cv2.flip(image, 1)
                 if image.shape[1] > 960:
                     image = cv2.resize(image, (960, round(960 * image.shape[0] / image.shape[1])))
+                image = cv2.flip(image, 1)
                 frame = detect(model, tracker, image, timestamp)
                 count += 1
                 seen += bool(frame.left or frame.right)

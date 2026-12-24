@@ -3,7 +3,7 @@ import argparse
 import hashlib
 from functools import lru_cache
 from pathlib import Path
-from time import perf_counter
+from time import monotonic_ns, perf_counter
 from urllib.request import urlopen
 
 import cv2
@@ -213,6 +213,9 @@ def run(index, limit, trial=None, *, device="auto", live_mouse=None, settings=No
 
 
 def _preview(stream, model, tracker, limit, trial, live_mouse, settings):
+    if settings:
+        from mouse.handler import interpolate_mouse, pause_mouse
+        mouse_io = live_mouse if live_mouse is not None else trial.io
     count = seen = both = 0
     total = 0
     start = None
@@ -240,7 +243,7 @@ def _preview(stream, model, tracker, limit, trial, live_mouse, settings):
                 ready = live_mouse.update(frame, camera_connected=True)
                 status = settings.handle(frame, live_mouse) if ready else "WAIT"
                 footer = (f"LIVE MOUSE / {status} / {settings.speed:g}x / F12: stop",
-                          "Peace: move / Bend index: left click / Bend middle: right click")
+                          "Peace: move / Thumb + index: click or drag / Thumb + middle: right click")
             else:
                 footer = trial.update(frame) if trial else ()
             canvas = render(image, frame, footer)
@@ -259,7 +262,14 @@ def _preview(stream, model, tracker, limit, trial, live_mouse, settings):
                 break
             if cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE) < 1:
                 break
+            if settings:
+                if settings.editing:
+                    pause_mouse(mouse_io)
+                else:
+                    interpolate_mouse(mouse_io, frame.frame_id, monotonic_ns() // 1_000_000)
     finally:
+        if settings:
+            pause_mouse(mouse_io)
         cv2.destroyAllWindows()
         if count:
             print(f"FPS: {count / (perf_counter()-start):.1f}, "

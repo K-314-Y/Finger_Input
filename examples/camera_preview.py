@@ -1,12 +1,15 @@
 """Local camera preview with optional recorder-only development modes."""
 import argparse
 import hashlib
+from functools import lru_cache
 from pathlib import Path
 from time import monotonic_ns
 from urllib.request import urlopen
 
 import cv2
 import mediapipe as mp
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from core.recognition import FINGERS, HandTracker
 from .camera_trial import CameraTrial, load_handler
@@ -17,6 +20,66 @@ URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
 SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
 TITLE = "Finger Input | Camera preview"
 VISION = mp.tasks.vision
+PANEL_WIDTH = 364
+BENT = (255, 111, 113)  # RGB
+
+
+def _font(size):
+    for name in ("meiryob.ttc", "YuGothB.ttc", "msgothic.ttc"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return None
+
+
+FONT = _font(19)
+SMALL = _font(14)
+JP = FONT is not None and SMALL is not None
+if not JP:
+    FONT, SMALL = ImageFont.load_default(17), ImageFont.load_default(14)
+
+
+def _header():
+    header = Image.new("RGB", (PANEL_WIDTH, 40), (21, 26, 32))
+    ImageDraw.Draw(header).text((18, 6), "曲がっている指" if JP else "BENT FINGERS",
+                                font=FONT, fill="white")
+    return cv2.cvtColor(np.asarray(header), cv2.COLOR_RGB2BGR)
+
+
+HEADER = _header()
+
+
+@lru_cache(maxsize=128)
+def finger_panel(fingers):
+    """Cache the state display separately from the continuously moving palm."""
+    panel = Image.new("RGB", (PANEL_WIDTH, 132), (21, 26, 32))
+    draw = ImageDraw.Draw(panel)
+    if fingers is None:
+        draw.text((18, 10), "手を検出していません" if JP else "No hand",
+                  font=FONT, fill="#9ba9b8")
+    else:
+        names = ("親指", "人差し指", "中指", "薬指", "小指") if JP else FINGERS
+        states = [getattr(fingers, name) for name in FINGERS]
+        bent = [name for name, state in zip(names, states) if state is False]
+        if bent:
+            summary = ("・" if JP else ", ").join(bent)
+        elif None in states:
+            summary = "判定保留" if JP else "Uncertain"
+        else:
+            summary = "なし" if JP else "None"
+        draw.text((18, 3), summary, font=FONT, fill=BENT if bent else "#becbd7")
+        labels = ({False: "曲げ", True: "伸び", None: "不明"} if JP
+                  else {False: "Bent", True: "Open", None: "?"})
+        for i, (name, state) in enumerate(zip(names, states)):
+            x = 50 + 66 * i
+            color = {False: BENT, True: "#72e3c2", None: "#abb6c4"}[state]
+            bg = "#512c35" if state is False else "#222e3a"
+            draw.rounded_rectangle((x-31, 42, x+31, 108), radius=7, fill=bg)
+            draw.text((x, 61), name, anchor="mm", font=SMALL, fill="#eef2f6")
+            draw.text((x, 87), labels[state],
+                      anchor="mm", font=SMALL, fill=color)
+    return cv2.cvtColor(np.asarray(panel), cv2.COLOR_RGB2BGR)
 
 
 def detector():
@@ -46,7 +109,7 @@ def detect(model, tracker, image, timestamp):
 def render(image, frame, footer=()):
     height, width = image.shape[:2]
     bottom = max(450, height)
-    canvas = cv2.copyMakeBorder(image, 0, bottom - height + 26 * len(footer), 0, 270,
+    canvas = cv2.copyMakeBorder(image, 0, bottom - height + 26 * len(footer), 0, PANEL_WIDTH,
                                 cv2.BORDER_CONSTANT, value=(32, 26, 21))
 
     def text(msg, x, y, color=(235, 235, 235), size=0.52):
@@ -54,13 +117,14 @@ def render(image, frame, footer=()):
                     size, color, 1, cv2.LINE_AA)
 
     x = width + 18
-    text("HAND TRACKING", x, 30, size=0.65)
+    canvas[:40, width:] = HEADER
     text("Preview only   /   Q or Esc to exit", x, 54, size=0.42)
     for side, color, top in [("left", (203, 230, 68), 92), ("right", (80, 175, 255), 270)]:
         hand = getattr(frame, side)
+        panel = finger_panel(hand.fingers if hand else None)
+        canvas[top+5:top+5+len(panel), width:] = panel
         text(side.upper(), x, top, color, 0.62)
         if hand is None:
-            text("No hand", x + 110, top)
             continue
         points = [(round(px * width), round(py * height)) for px, py, _ in hand.landmarks]
         for edge in VISION.HandLandmarksConnections.HAND_CONNECTIONS:
@@ -70,12 +134,12 @@ def render(image, frame, footer=()):
             cv2.circle(canvas, pt, 3, color, -1, cv2.LINE_AA)
         px, py = hand.palm_position
         text(side.upper(), int(px * width), int(py * height), color)
-        text(f"{px:.2f}, {py:.2f}", x + 110, top, color)
+        text(f"{px:.2f}, {py:.2f}", x + 204, top, color)
         for i, name in enumerate(FINGERS, 1):
-            value = getattr(hand.fingers, name)
-            text(name.capitalize(), x, top + 26 * i)
-            text({True: "Straight", False: "Bent", None: "?"}[value],
-                 x + 110, top + 26 * i, color)
+            if getattr(hand.fingers, name) is False:
+                tip = points[4 * i]
+                cv2.circle(canvas, tip, 10, (20, 20, 20), 5, cv2.LINE_AA)
+                cv2.circle(canvas, tip, 10, BENT[::-1], 3, cv2.LINE_AA)
     for row, line in enumerate(footer):
         text(line, 14, bottom + 18 + 26 * row, size=0.47)
     return canvas

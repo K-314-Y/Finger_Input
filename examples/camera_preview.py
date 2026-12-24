@@ -1,0 +1,209 @@
+"""Local camera preview with optional recorder-only development modes."""
+import argparse
+import hashlib
+from functools import lru_cache
+from pathlib import Path
+from time import monotonic_ns
+from urllib.request import urlopen
+
+import cv2
+import mediapipe as mp
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from core.recognition import FINGERS, HandTracker
+from .camera_trial import CameraTrial, load_handler
+
+MODEL = Path(__file__).resolve().parents[1] / ".models" / "hand_landmarker.task"
+URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
+       "hand_landmarker/float16/1/hand_landmarker.task")
+SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+TITLE = "Finger Input | Camera preview"
+VISION = mp.tasks.vision
+PANEL_WIDTH = 364
+BENT = (255, 111, 113)  # RGB
+
+
+def _font(size):
+    for name in ("meiryob.ttc", "YuGothB.ttc", "msgothic.ttc"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return None
+
+
+FONT = _font(19)
+SMALL = _font(14)
+JP = FONT is not None and SMALL is not None
+if not JP:
+    FONT, SMALL = ImageFont.load_default(17), ImageFont.load_default(14)
+
+
+def _header():
+    header = Image.new("RGB", (PANEL_WIDTH, 40), (21, 26, 32))
+    ImageDraw.Draw(header).text((18, 6), "曲がっている指" if JP else "BENT FINGERS",
+                                font=FONT, fill="white")
+    return cv2.cvtColor(np.asarray(header), cv2.COLOR_RGB2BGR)
+
+
+HEADER = _header()
+
+
+@lru_cache(maxsize=128)
+def finger_panel(fingers):
+    """Cache the state display separately from the continuously moving palm."""
+    panel = Image.new("RGB", (PANEL_WIDTH, 132), (21, 26, 32))
+    draw = ImageDraw.Draw(panel)
+    if fingers is None:
+        draw.text((18, 10), "手を検出していません" if JP else "No hand",
+                  font=FONT, fill="#9ba9b8")
+    else:
+        names = ("親指", "人差し指", "中指", "薬指", "小指") if JP else FINGERS
+        states = [getattr(fingers, name) for name in FINGERS]
+        bent = [name for name, state in zip(names, states) if state is False]
+        if bent:
+            summary = ("・" if JP else ", ").join(bent)
+        elif None in states:
+            summary = "判定保留" if JP else "Uncertain"
+        else:
+            summary = "なし" if JP else "None"
+        draw.text((18, 3), summary, font=FONT, fill=BENT if bent else "#becbd7")
+        labels = ({False: "曲げ", True: "伸び", None: "不明"} if JP
+                  else {False: "Bent", True: "Open", None: "?"})
+        for i, (name, state) in enumerate(zip(names, states)):
+            x = 50 + 66 * i
+            color = {False: BENT, True: "#72e3c2", None: "#abb6c4"}[state]
+            bg = "#512c35" if state is False else "#222e3a"
+            draw.rounded_rectangle((x-31, 42, x+31, 108), radius=7, fill=bg)
+            draw.text((x, 61), name, anchor="mm", font=SMALL, fill="#eef2f6")
+            draw.text((x, 87), labels[state],
+                      anchor="mm", font=SMALL, fill=color)
+    return cv2.cvtColor(np.asarray(panel), cv2.COLOR_RGB2BGR)
+
+
+def detector():
+    if MODEL.exists():
+        data = MODEL.read_bytes()
+    else:
+        print("Downloading Google Hand Landmarker model...", flush=True)
+        with urlopen(URL, timeout=30) as response:
+            data = response.read()
+    if hashlib.sha256(data).hexdigest() != SHA256:
+        raise RuntimeError(f"Model checksum mismatch. Check {MODEL}")
+    if not MODEL.exists():
+        MODEL.parent.mkdir(exist_ok=True)
+        MODEL.write_bytes(data)
+    options = VISION.HandLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_buffer=data),
+        running_mode=VISION.RunningMode.VIDEO, num_hands=2)
+    return VISION.HandLandmarker.create_from_options(options)
+
+
+def detect(model, tracker, image, timestamp):
+    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    source = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+    return tracker.convert(model.detect_for_video(source, timestamp), timestamp)
+
+
+def render(image, frame, footer=()):
+    height, width = image.shape[:2]
+    bottom = max(450, height)
+    canvas = cv2.copyMakeBorder(image, 0, bottom - height + 26 * len(footer), 0, PANEL_WIDTH,
+                                cv2.BORDER_CONSTANT, value=(32, 26, 21))
+
+    def text(msg, x, y, color=(235, 235, 235), size=0.52):
+        cv2.putText(canvas, msg, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
+                    size, color, 1, cv2.LINE_AA)
+
+    x = width + 18
+    canvas[:40, width:] = HEADER
+    text("Preview only   /   Q or Esc to exit", x, 54, size=0.42)
+    for side, color, top in [("left", (203, 230, 68), 92), ("right", (80, 175, 255), 270)]:
+        hand = getattr(frame, side)
+        panel = finger_panel(hand.fingers if hand else None)
+        canvas[top+5:top+5+len(panel), width:] = panel
+        text(side.upper(), x, top, color, 0.62)
+        if hand is None:
+            continue
+        points = [(round(px * width), round(py * height)) for px, py, _ in hand.landmarks]
+        for edge in VISION.HandLandmarksConnections.HAND_CONNECTIONS:
+            cv2.line(canvas, points[edge.start], points[edge.end], color, 2, cv2.LINE_AA)
+        for pt in points:
+            cv2.circle(canvas, pt, 4, (25, 25, 25), -1, cv2.LINE_AA)
+            cv2.circle(canvas, pt, 3, color, -1, cv2.LINE_AA)
+        px, py = hand.palm_position
+        text(side.upper(), int(px * width), int(py * height), color)
+        text(f"{px:.2f}, {py:.2f}", x + 204, top, color)
+        for i, name in enumerate(FINGERS, 1):
+            if getattr(hand.fingers, name) is False:
+                tip = points[4 * i]
+                cv2.circle(canvas, tip, 10, (20, 20, 20), 5, cv2.LINE_AA)
+                cv2.circle(canvas, tip, 10, BENT[::-1], 3, cv2.LINE_AA)
+    for row, line in enumerate(footer):
+        text(line, 14, bottom + 18 + 26 * row, size=0.47)
+    return canvas
+
+
+def run(index, limit, trial=None):
+    tracker = HandTracker()
+    count = seen = both = 0
+    with detector() as model:
+        camera = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+        try:
+            if not camera.isOpened():
+                camera.open(index)
+            if not camera.isOpened():
+                raise RuntimeError("Cannot open camera. Check Windows permissions or --camera 1.")
+            while True:
+                ok, image = camera.read()
+                timestamp = monotonic_ns() // 1_000_000
+                if not ok or image is None:
+                    raise RuntimeError("Camera disconnected or frame unavailable.")
+                if timestamp <= tracker.previous.timestamp_ms:
+                    continue
+                image = cv2.flip(image, 1)
+                if image.shape[1] > 960:
+                    image = cv2.resize(image, (960, round(960 * image.shape[0] / image.shape[1])))
+                frame = detect(model, tracker, image, timestamp)
+                count += 1
+                seen += bool(frame.left or frame.right)
+                both += bool(frame.left and frame.right)
+                footer = trial.update(frame) if trial else ()
+                cv2.imshow(TITLE, render(image, frame, footer))
+                key = cv2.waitKey(1) & 255
+                if trial and key in (ord("t"), ord("T")):
+                    trial.probe()
+                    print("Recent recorded actions:", trial.log.events[-3:])
+                if key in (27, ord("q"), ord("Q")) or (limit and count >= limit):
+                    break
+                if cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE) < 1:
+                    break
+        finally:
+            camera.release()
+            cv2.destroyAllWindows()
+            print(f"Frames: {count}, with hands: {seen}, both sides: {both}")
+
+
+def main(mode=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    if mode:
+        parser.add_argument("--handler", help="Trusted local module:function accepting (frame, io)")
+    parser.add_argument("--camera", type=int, default=0)
+    parser.add_argument("--frames", type=int, default=0, help="Stop after N frames (0: unlimited)")
+    args = parser.parse_args()
+    try:
+        if mode is None:
+            run(args.camera, args.frames)
+            return
+        handler = load_handler(args.handler) if args.handler else None
+        trial = CameraTrial(mode, handler)
+        with trial.io:
+            run(args.camera, args.frames, trial)
+        print("Recent recorded actions:", trial.log.events)
+    except (RuntimeError, OSError, cv2.error) as error:
+        raise SystemExit(str(error)) from error
+
+
+if __name__ == "__main__":
+    main()

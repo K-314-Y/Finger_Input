@@ -1,0 +1,2 @@
+# Only for real Windows input
+pynput==1.8.2 ; sys_platform == "win32"

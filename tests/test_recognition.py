@@ -1,0 +1,51 @@
+import unittest
+from types import SimpleNamespace
+
+from core.recognition import HandTracker, finger_shape
+
+
+def result(*hands):
+    labels, points = [], []
+    for side, x, score in hands:
+        labels.append([SimpleNamespace(category_name=side, score=score)])
+        points.append([SimpleNamespace(x=x, y=0.5, z=0)] * 21)
+    return SimpleNamespace(handedness=labels, hand_landmarks=points, hand_world_landmarks=[])
+
+
+class RecognitionTests(unittest.TestCase):
+    def test_sides_motion_and_missing_world(self):
+        tracker = HandTracker()
+        first = tracker.convert(result(("Left", 0.25, .9), ("Right", .75, .9)), 10)
+        self.assertTrue(first.left.tracking_reset)
+        self.assertIsNone(first.left.movement_delta)
+        self.assertIsNone(first.left.fingers.index)
+        self.assertEqual(len(first.right.landmarks), 21)
+        second = tracker.convert(result(("Right", .5, .9), ("Left", .5, .9)), 20)
+        self.assertEqual(second.right.movement_delta, (-.25, 0))
+        self.assertEqual(second.left.movement_delta, (.25, 0))
+
+    def test_loss_and_gap(self):
+        tracker = HandTracker()
+        detected = result(("Right", .25, .9))
+        tracker.convert(detected, 1)
+        self.assertIsNone(tracker.convert(result(), 2).right)
+        self.assertIsNone(tracker.convert(detected, 3).right.movement_delta)
+        self.assertTrue(tracker.convert(detected, 600).right.tracking_reset)
+        with self.assertRaises(ValueError):
+            tracker.convert(detected, 600)
+
+    def test_uncertain_and_duplicate_labels(self):
+        frame = HandTracker().convert(result(("Left", .1, .5), ("Right", .2, .7),
+                                              ("Right", .75, .95)), 1)
+        self.assertIsNone(frame.left)
+        self.assertEqual(frame.right.palm_position, (.75, .5))
+
+    def test_joint_angles(self):
+        points = [(0, 0, 0)] * 21
+        points[1:5] = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)]
+        points[5:9] = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 2, 0)]
+        fingers, angles = finger_shape(points)
+        self.assertTrue(fingers.thumb)
+        self.assertFalse(fingers.index)
+        self.assertIsNone(fingers.middle)
+        self.assertAlmostEqual(angles["index"][0], 90)

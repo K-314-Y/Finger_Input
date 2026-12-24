@@ -1,5 +1,5 @@
 """Convert mirrored MediaPipe detections to the shared interface."""
-from math import acos, degrees, dist, hypot, isfinite
+from math import acos, degrees, dist, expm1, hypot, isfinite
 
 from .hand_state import FingerContacts, FingerState, HandFrame, HandState
 
@@ -84,6 +84,18 @@ def _xyz(points):
     return tuple((p.x, p.y, p.z) for p in points)
 
 
+def _smooth_palm(previous, measured, elapsed_ms):
+    """Smooth small deviations, with less lag for deliberate motion."""
+    # Normalized image units. Use elapsed time rather than a fixed frame count.
+    gap = dist(previous, measured)
+    if gap >= 0.02:
+        return measured
+    # 80 ms at rest, 16 ms at a 1% deviation.
+    tau_ms = 80 / (1 + (gap / 0.005) ** 2)
+    alpha = -expm1(-elapsed_ms / tau_ms)
+    return tuple(old + alpha * (new - old) for old, new in zip(previous, measured))
+
+
 class HandTracker:
     def __init__(self):
         self.previous = HandFrame(-1, -1)
@@ -116,6 +128,8 @@ class HandTracker:
                          for axis in (0, 1))
             old = getattr(prev, side)
             reset = old is None or timestamp_ms - prev.timestamp_ms > 500
+            if not reset:
+                palm = _smooth_palm(old.palm_position, palm, timestamp_ms - prev.timestamp_ms)
             distances = contact_distances(coords)
             contacts = _classify(distances, None if reset else old.finger_contacts)
             delta = None if reset else (palm[0] - old.palm_position[0],

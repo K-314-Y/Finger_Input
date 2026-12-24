@@ -128,6 +128,9 @@ core.hand_state のデータ型と以下の公開名を認識エンジン差し�
 ||fingers|FingerState|未判定時は全指 None のオブジェクト|
 ||landmarks|tuple[tuple[float, float, float], ...]?|骨格21点の (x,y,z)。点数不足なら全体を None|
 ||finger_angles|dict[str, tuple[float, ...]]?|指名ごとの関節角度列、度。取得不能な指は省略|
+||finger_contacts|FingerContacts|親指の先と他の4指の先の接触推定。既存の位置引数を維持するため末尾に追加。省略時は全組が None|
+||contact_distances|dict[str, float]?|接触判定の調整用に末尾へ追加。キーは FingerContacts の各フィールド名。計算できない組は省略、全組不明なら None|
+|FingerContacts|thumb_index, thumb_middle, thumb_ring, thumb_pinky|bool?|順に人差し指、中指、薬指、小指。True は接触推定、False は離れ、None は不明|
 ||palm_position|tuple[float, float]?|フレーム内の掌中心の絶対位置 (x,y)|
 ||movement_delta|tuple[float, float]?|同じ手の前フレームからの変位 (dx,dy)|
 ||is_stable|bool?|指の形が安定したか|
@@ -139,13 +142,32 @@ core.hand_state のデータ型と以下の公開名を認識エンジン差し�
 ||emergency_stopped|bool|緊急停止済み。初期値 False|
 ||camera_connected|bool?|接続 True、切断 False、仮データ・不明 None|
 
+## 親指との接触を読む
+
+`frame.right` があるとき、`frame.right.finger_contacts.thumb_index is True` なら右手の親指と人差し指の先が近い。左右とも各組を毎フレーム独立に判定し、同時接触も許す。接触中は True が続く。クリックへの変換、長押し時間や感度は C が決める。手の消失や判定不明を指を離した操作として扱わない。
+
+仮データで試す例
+
+```python
+from core.hand_state import FingerContacts, HandState
+from core.mock_data import MockFrames
+
+contacts = FingerContacts(thumb_index=True, thumb_middle=False)
+frame = MockFrames().next(right=HandState("right", finger_contacts=contacts))
+print(frame.right.finger_contacts.thumb_index)  # True
+```
+
+接触の見逃しを減らすため、MediaPipe のワールド座標で親指先（4）と各指先（8, 12, 16, 20）に加え、指先から隣の関節へ30%戻った点（掌幅の6%まで）も指の腹の近似として使う。奥行き差だけを0.65倍し、各組の最短距離を掌幅（5と17の距離）で割った値が画面の Dist。小さいほど近く、実寸ではない。
+
+On/Off は暫定で 0.35 以下を接触、0.44 以上を離れ、その間は直前の判定を維持する。組ごとの設定は core/recognition.py の CONTACT_LIMITS。履歴がない中間域や計測できない場合は None。手の消失や500 msを超える追跡の中断で履歴をリセットする。皮膚の接触を直接測るものではなく、指の重なりで誤判定する場合がある。
+
 ## 暫定の座標・認識仕様
 
 利用者から見た鏡像を基準とする。左上 (0,0)、右下 (1,1)、右と下が正。x は画像幅、y は高さで正規化する。未反転画像は A が x を 1-x に一度だけ変換し、左右ラベルを本人基準に揃える。B・C は再反転しない。掌の変位は今回の位置から前回の位置を引いた値で、速度でも画面ピクセルでもない。初回・再検出時や比較不能時は None。
 
 ### カメラからの受け渡し
 
-[起動方法](../README.md#カメラで手を確認する)。`examples/camera_preview.py` が鏡像にしてから MediaPipe に渡し、`core.recognition.HandTracker.convert(result, timestamp_ms)` が同じ HandFrame 型に変換する。プレビューは表示専用で、入力処理とは接続していない。
+[起動方法](../README.md#カメラで手を確認する)。`examples/camera_preview.py` が鏡像にしてから MediaPipe に渡す。鏡像ではモデルの左右分類が逆になるため、`HandTracker.convert(result, timestamp_ms, mirrored=True)` が左右ラベルだけを補正する。座標・変位は再反転しない。既に本人基準のラベルを渡す場合は従来どおり引数を省略する。左右は画面上の位置で決めない。
 
 - 骨格は手首（0）、親指から小指の順に各4点（1～20）。z は手首基準で手前が負、画像幅相当の相対単位。掌中心は手首と親指以外の付け根（0, 5, 9, 13, 17）の x, y の平均。
 - 左右の分類スコアが 0.6 未満なら採用しない。同じ側に複数の候補があれば最高スコアを採用。初回、消失後、前回から 500 ms 超のときは tracking_reset=True、movement_delta=None。

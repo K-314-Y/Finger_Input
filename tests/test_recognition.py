@@ -13,6 +13,22 @@ def result(*hands):
 
 
 class RecognitionTests(unittest.TestCase):
+    def test_mirror_corrects_labels_without_reversing_motion(self):
+        tracker = HandTracker()
+        first = tracker.convert(result(("Left", .75, .9)), 10, mirrored=True)
+        self.assertIsNone(first.left)
+        self.assertEqual(first.right.handedness, "right")
+        self.assertEqual(first.right.palm_position, (.75, .5))
+        second = tracker.convert(result(("Left", .875, .9)), 30, mirrored=True)
+        self.assertEqual(second.right.movement_delta, (.125, 0))
+
+    def test_mirror_preserves_crossed_hands(self):
+        frame = HandTracker().convert(result(("Right", .75, .9), ("Left", .25, .9)),
+                                      10, mirrored=True)
+        self.assertEqual(frame.left.handedness, "left")
+        self.assertEqual(frame.left.palm_position, (.75, .5))
+        self.assertEqual(frame.right.palm_position, (.25, .5))
+
     def test_sides_motion_and_missing_world(self):
         tracker = HandTracker()
         first = tracker.convert(result(("Left", 0.25, .9), ("Right", .75, .9)), 10)

@@ -145,7 +145,7 @@ core.hand_state のデータ型と以下の公開名を認識エンジン差し�
 
 ### カメラからの受け渡し
 
-[起動方法](../README.md#カメラで手を確認する)。`examples/camera_preview.py` が鏡像にしてから MediaPipe に渡し、`core.recognition.HandTracker.convert(result, timestamp_ms)` が同じ HandFrame 型に変換する。プレビューは表示専用で、入力処理とは接続していない。
+[起動方法](../README.md#カメラで手を確認する)。`examples/camera_preview.py` が鏡像にしてから MediaPipe に渡す。鏡像ではモデルの左右分類が逆になるため、`HandTracker.convert(result, timestamp_ms, mirrored=True)` が左右ラベルだけを補正する。座標・変位は再反転しない。既に本人基準のラベルを渡す場合は従来どおり引数を省略する。左右は画面上の位置で決めない。
 
 - 骨格は手首（0）、親指から小指の順に各4点（1～20）。z は手首基準で手前が負、画像幅相当の相対単位。掌中心は手首と親指以外の付け根（0, 5, 9, 13, 17）の x, y の平均。
 - 左右の分類スコアが 0.6 未満なら採用しない。同じ側に複数の候補があれば最高スコアを採用。初回、消失後、前回から 500 ms 超のときは tracking_reset=True、movement_delta=None。

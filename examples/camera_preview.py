@@ -103,7 +103,7 @@ def detector():
 def detect(model, tracker, image, timestamp):
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     source = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-    return tracker.convert(model.detect_for_video(source, timestamp), timestamp)
+    return tracker.convert(model.detect_for_video(source, timestamp), timestamp, mirrored=True)
 
 
 def render(image, frame, footer=()):

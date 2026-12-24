@@ -40,7 +40,8 @@ class HandTracker:
     def __init__(self):
         self.previous = HandFrame(-1, -1)
 
-    def convert(self, result, timestamp_ms: int) -> HandFrame:
+    def convert(self, result, timestamp_ms: int, *, mirrored: bool = False) -> HandFrame:
+        """Correct labels for mirrored inference without reflecting coordinates again."""
         prev = self.previous
         if timestamp_ms <= prev.timestamp_ms:
             raise ValueError("Capture timestamps must increase")
@@ -53,6 +54,8 @@ class HandTracker:
             score = labels[0].score
             if side not in ("left", "right") or score < 0.6:
                 continue
+            if mirrored:
+                side = "right" if side == "left" else "left"
             if side not in best or score > best[side][0]:
                 best[side] = score, i, _xyz(points)
 

@@ -3,7 +3,7 @@ import argparse
 import hashlib
 from functools import lru_cache
 from pathlib import Path
-from time import monotonic_ns
+from time import perf_counter
 from urllib.request import urlopen
 
 import cv2
@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from core.recognition import CONTACT_LIMITS, CONTACT_TIPS, FINGERS, HandTracker
 from .camera_trial import CameraTrial, load_handler
+from .latest_frame import LatestFrame
 
 MODEL = Path(__file__).resolve().parents[1] / ".models" / "hand_landmarker.task"
 URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -94,7 +95,7 @@ def finger_panel(fingers, contacts=None):
     return cv2.cvtColor(np.asarray(panel), cv2.COLOR_RGB2BGR)
 
 
-def detector():
+def detector(device="auto"):
     if MODEL.exists():
         data = MODEL.read_bytes()
     else:
@@ -106,10 +107,22 @@ def detector():
     if not MODEL.exists():
         MODEL.parent.mkdir(exist_ok=True)
         MODEL.write_bytes(data)
-    options = VISION.HandLandmarkerOptions(
-        base_options=mp.tasks.BaseOptions(model_asset_buffer=data),
-        running_mode=VISION.RunningMode.VIDEO, num_hands=2)
-    return VISION.HandLandmarker.create_from_options(options)
+    def create(name):
+        base = mp.tasks.BaseOptions(model_asset_buffer=data,
+                                    delegate=mp.tasks.BaseOptions.Delegate[name])
+        options = VISION.HandLandmarkerOptions(
+            base_options=base, running_mode=VISION.RunningMode.VIDEO, num_hands=2)
+        model = VISION.HandLandmarker.create_from_options(options)
+        print("MediaPipe delegate:", name)
+        return model
+
+    if device != "auto":
+        return create(device.upper())
+    try:
+        return create("GPU")
+    except (ValueError, RuntimeError, OSError):
+        print("GPU initialization failed. Using CPU.")
+        return create("CPU")
 
 
 def detect(model, tracker, image, timestamp):
@@ -182,10 +195,9 @@ def _configure_capture(camera):
         camera.set(height, original[1])
 
 
-def run(index, limit, trial=None):
+def run(index, limit, trial=None, device="auto"):
     tracker = HandTracker()
-    count = seen = both = 0
-    with detector() as model:
+    with detector(device) as model:
         camera = cv2.VideoCapture(index, cv2.CAP_DSHOW)
         try:
             if not camera.isOpened():
@@ -193,38 +205,54 @@ def run(index, limit, trial=None):
             if not camera.isOpened():
                 raise RuntimeError("Cannot open camera. Check Windows permissions or --camera 1.")
             _configure_capture(camera)
-            while True:
-                ok, image = camera.read()
-                timestamp = monotonic_ns() // 1_000_000
-                if not ok or image is None:
-                    raise RuntimeError("Camera disconnected or frame unavailable.")
-                if timestamp <= tracker.previous.timestamp_ms:
-                    continue
-                if image.shape[1] > 960:
-                    image = cv2.resize(image, (960, round(960 * image.shape[0] / image.shape[1])))
-                image = cv2.flip(image, 1)
-                frame = detect(model, tracker, image, timestamp)
-                count += 1
-                seen += bool(frame.left or frame.right)
-                both += bool(frame.left and frame.right)
-                footer = trial.update(frame) if trial else ()
-                cv2.imshow(TITLE, render(image, frame, footer))
-                key = cv2.waitKey(1) & 255
-                if trial and key in (ord("t"), ord("T")):
-                    trial.probe()
-                    print("Recent recorded actions:", trial.log.events[-3:])
-                if key in (27, ord("q"), ord("Q")) or (limit and count >= limit):
-                    break
-                if cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE) < 1:
-                    break
-        finally:
+        except BaseException:
             camera.release()
-            cv2.destroyAllWindows()
-            print(f"Frames: {count}, with hands: {seen}, both sides: {both}")
+            raise
+        with LatestFrame(camera) as stream:
+            _preview(stream, model, tracker, limit, trial)
+
+
+def _preview(stream, model, tracker, limit, trial):
+    count = seen = both = 0
+    total = 0
+    start = None
+    try:
+        while True:
+            timestamp, image = stream.take()
+            if start is None:
+                start = perf_counter()
+            if timestamp <= tracker.previous.timestamp_ms:
+                continue
+            if image.shape[1] > 960:
+                image = cv2.resize(image, (960, round(960 * image.shape[0] / image.shape[1])))
+            image = cv2.flip(image, 1)
+            before = perf_counter()
+            frame = detect(model, tracker, image, timestamp)
+            total += perf_counter() - before
+            count += 1
+            seen += bool(frame.left or frame.right)
+            both += bool(frame.left and frame.right)
+            footer = trial.update(frame) if trial else ()
+            cv2.imshow(TITLE, render(image, frame, footer))
+            key = cv2.waitKey(1) & 255
+            if trial and key in (ord("t"), ord("T")):
+                trial.probe()
+                print("Recent recorded actions:", trial.log.events[-3:])
+            if key in (27, ord("q"), ord("Q")) or (limit and count >= limit):
+                break
+            if cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE) < 1:
+                break
+    finally:
+        cv2.destroyAllWindows()
+        if count:
+            print(f"FPS: {count / (perf_counter()-start):.1f}, "
+                  f"detect: {1000*total/count:.1f} ms, dropped: {stream.dropped}")
+        print(f"Frames: {count}, with hands: {seen}, both sides: {both}")
 
 
 def main(mode=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", choices=("auto", "cpu", "gpu"), default="auto")
     if mode:
         parser.add_argument("--handler", help="Trusted local module:function accepting (frame, io)")
     parser.add_argument("--camera", type=int, default=0)
@@ -232,12 +260,12 @@ def main(mode=None):
     args = parser.parse_args()
     try:
         if mode is None:
-            run(args.camera, args.frames)
+            run(args.camera, args.frames, device=args.device)
             return
         handler = load_handler(args.handler) if args.handler else None
         trial = CameraTrial(mode, handler)
         with trial.io:
-            run(args.camera, args.frames, trial)
+            run(args.camera, args.frames, trial, args.device)
         print("Recent recorded actions:", trial.log.events)
     except (RuntimeError, OSError, cv2.error) as error:
         raise SystemExit(str(error)) from error

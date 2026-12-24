@@ -1,4 +1,4 @@
-"""Camera test for mouse development, with recorded input only."""
+"""Record mouse tests by default. --live enables Windows movement and clicks."""
 from .camera_preview import main
 
 

@@ -1,4 +1,4 @@
-"""Local camera preview with optional recorder-only development modes."""
+"""Local camera preview. Mouse input is recorded unless --live is selected."""
 import argparse
 import hashlib
 from functools import lru_cache
@@ -195,7 +195,7 @@ def _configure_capture(camera):
         camera.set(height, original[1])
 
 
-def run(index, limit, trial=None, device="auto"):
+def run(index, limit, trial=None, *, device="auto", live_mouse=None, settings=None):
     tracker = HandTracker()
     with detector(device) as model:
         camera = cv2.VideoCapture(index, cv2.CAP_DSHOW)
@@ -209,10 +209,10 @@ def run(index, limit, trial=None, device="auto"):
             camera.release()
             raise
         with LatestFrame(camera) as stream:
-            _preview(stream, model, tracker, limit, trial)
+            _preview(stream, model, tracker, limit, trial, live_mouse, settings)
 
 
-def _preview(stream, model, tracker, limit, trial):
+def _preview(stream, model, tracker, limit, trial, live_mouse, settings):
     count = seen = both = 0
     total = 0
     start = None
@@ -232,10 +232,27 @@ def _preview(stream, model, tracker, limit, trial):
             count += 1
             seen += bool(frame.left or frame.right)
             both += bool(frame.left and frame.right)
-            footer = trial.update(frame) if trial else ()
-            cv2.imshow(TITLE, render(image, frame, footer))
+            if live_mouse is not None and not live_mouse.state.running:
+                break
+            if settings and settings.editing:
+                footer = ("PAUSED / Mouse settings", "+/-: Adjust    R: Reset    Enter: Save    Esc: Cancel")
+            elif live_mouse is not None:
+                ready = live_mouse.update(frame, camera_connected=True)
+                status = settings.handle(frame, live_mouse) if ready else "WAIT"
+                footer = (f"LIVE MOUSE / {status} / {settings.speed:g}x / F12: stop",
+                          "Peace: move / Bend index: left click / Bend middle: right click")
+            else:
+                footer = trial.update(frame) if trial else ()
+            canvas = render(image, frame, footer)
+            if settings:
+                settings.draw(canvas, FONT, SMALL, JP)
+            cv2.imshow(TITLE, canvas)
+            if settings and count == 1:
+                cv2.setMouseCallback(TITLE, settings.mouse)
             key = cv2.waitKey(1) & 255
-            if trial and key in (ord("t"), ord("T")):
+            if settings and settings.key(key):
+                key = -1
+            if trial and not (settings and settings.editing) and key in (ord("t"), ord("T")):
                 trial.probe()
                 print("Recent recorded actions:", trial.log.events[-3:])
             if key in (27, ord("q"), ord("Q")) or (limit and count >= limit):
@@ -254,18 +271,44 @@ def main(mode=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", choices=("auto", "cpu", "gpu"), default="auto")
     if mode:
-        parser.add_argument("--handler", help="Trusted local module:function accepting (frame, io)")
+        options = parser.add_mutually_exclusive_group()
+        options.add_argument("--handler", help="Trusted local module:function accepting (frame, io)")
+        if mode == "mouse":
+            parser.add_argument("--sensitivity", type=float,
+                                help="Override saved cursor speed (0.1 to 10, default 1)")
+            options.add_argument("--live", action="store_true",
+                                 help="Move and click the Windows mouse with right-hand gestures (F12 stops)")
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--frames", type=int, default=0, help="Stop after N frames (0: unlimited)")
     args = parser.parse_args()
+    if mode == "mouse" and args.sensitivity is not None:
+        if not 0.1 <= args.sensitivity <= 10:
+            parser.error("--sensitivity must be between 0.1 and 10")
+        if args.handler not in (None, "mouse.handler:handle_mouse"):
+            parser.error("--sensitivity requires the built-in mouse handler")
     try:
         if mode is None:
             run(args.camera, args.frames, device=args.device)
             return
-        handler = load_handler(args.handler) if args.handler else None
+        settings = None
+        if mode == "mouse" and args.handler in (None, "mouse.handler:handle_mouse"):
+            from .mouse_settings import MouseSettings
+
+            settings = MouseSettings(args.sensitivity)
+        if mode == "mouse" and args.live:
+            from core.windows import windows_input
+
+            with windows_input() as io:
+                io.set_mode("mouse")
+                run(args.camera, args.frames, live_mouse=io, settings=settings, device=args.device)
+            return
+        if settings:
+            handler = settings.handle
+        else:
+            handler = load_handler(args.handler) if args.handler else None
         trial = CameraTrial(mode, handler)
         with trial.io:
-            run(args.camera, args.frames, trial, args.device)
+            run(args.camera, args.frames, trial, settings=settings, device=args.device)
         print("Recent recorded actions:", trial.log.events)
     except (RuntimeError, OSError, cv2.error) as error:
         raise SystemExit(str(error)) from error

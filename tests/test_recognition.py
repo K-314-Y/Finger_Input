@@ -13,6 +13,24 @@ def result(*hands):
 
 
 class RecognitionTests(unittest.TestCase):
+    def test_consistent_motion_catches_up_without_overshoot(self):
+        tracker = HandTracker()
+        for i in range(12):
+            x = .3 + .003 * i
+            hand = tracker.convert(result(("Right", x, .9)), i * 33).right
+            self.assertLessEqual(hand.palm_position[0], x + 1e-12)
+            if i >= 3:
+                self.assertLess(x - hand.palm_position[0], .0003)
+        stopped = tracker.convert(result(("Right", x, .9)), 396).right
+        self.assertLessEqual(stopped.palm_position[0], x + 1e-12)
+        self.assertLess(abs(stopped.movement_delta[0]), .0003)
+
+    def test_reverse_noise_does_not_accelerate(self):
+        from core.recognition import _smooth_palm
+        args = ((.5, .5), (.497, .5), 33)
+        self.assertEqual(_smooth_palm(*args), _smooth_palm(*args, (.003, 0)))
+        self.assertEqual(_smooth_palm(*args), _smooth_palm(*args, (0, .003)))
+
     def test_palm_jitter_and_independent_motion(self):
         tracker = HandTracker()
         tracker.convert(result(("Left", .25, .9), ("Right", .75, .9)), 0)

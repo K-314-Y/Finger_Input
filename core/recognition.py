@@ -84,7 +84,7 @@ def _xyz(points):
     return tuple((p.x, p.y, p.z) for p in points)
 
 
-def _smooth_palm(previous, measured, elapsed_ms):
+def _smooth_palm(previous, measured, elapsed_ms, motion=None):
     """Smooth small deviations, with less lag for deliberate motion."""
     # Normalized image units. Use elapsed time rather than a fixed frame count.
     gap = dist(previous, measured)
@@ -92,6 +92,13 @@ def _smooth_palm(previous, measured, elapsed_ms):
         return measured
     # 80 ms at rest, 16 ms at a 1% deviation.
     tau_ms = 80 / (1 + (gap / 0.005) ** 2)
+    if motion is not None and gap > 0 and elapsed_ms <= 100:
+        dx, dy = motion
+        advance = (dx * (measured[0] - previous[0]) +
+                   dy * (measured[1] - previous[1])) / gap
+        # Speed up only for consistent movement. Never extrapolate the palm.
+        weight = min(1.0, max(0.0, (min(advance, gap) - 0.0008) / 0.0012))
+        tau_ms -= weight * max(0.0, tau_ms - 12)
     alpha = -expm1(-elapsed_ms / tau_ms)
     return tuple(old + alpha * (new - old) for old, new in zip(previous, measured))
 
@@ -129,7 +136,8 @@ class HandTracker:
             old = getattr(prev, side)
             reset = old is None or timestamp_ms - prev.timestamp_ms > 500
             if not reset:
-                palm = _smooth_palm(old.palm_position, palm, timestamp_ms - prev.timestamp_ms)
+                palm = _smooth_palm(old.palm_position, palm, timestamp_ms - prev.timestamp_ms,
+                                    old.movement_delta)
             distances = contact_distances(coords)
             contacts = _classify(distances, None if reset else old.finger_contacts)
             delta = None if reset else (palm[0] - old.palm_position[0],

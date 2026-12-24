@@ -82,7 +82,8 @@ class InputController:
             if camera_connected is not None:
                 self._live_camera = True
             if camera_connected is False:
-                self._state = replace(self.state, camera_connected=False)
+                if self.state.camera_connected is not False:
+                    self._state = replace(self.state, camera_connected=False)
                 if self._clock_ms is not None:
                     self._disconnect_ms = self._clock_ms()
 
@@ -99,7 +100,7 @@ class InputController:
                 # standby, or waiting for an explicit reconnect).
                 self._last_frame_id = frame.frame_id
                 self._last_timestamp_ms = frame.timestamp_ms
-                if camera_connected is True:
+                if camera_connected is True and self.state.camera_connected is not True:
                     self._state = replace(self.state, camera_connected=True)
 
             hands = {side for side in ("left", "right") if getattr(frame, side)}

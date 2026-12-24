@@ -1,9 +1,57 @@
 """Convert mirrored MediaPipe detections to the shared interface."""
-from math import acos, degrees, dist
+from math import acos, degrees, dist, hypot, isfinite
 
-from .hand_state import FingerState, HandFrame, HandState
+from .hand_state import FingerContacts, FingerState, HandFrame, HandState
 
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
+CONTACT_TIPS = {"thumb_index": 8, "thumb_middle": 12, "thumb_ring": 16, "thumb_pinky": 20}
+CONTACT_ON = 0.35
+CONTACT_OFF = 0.44
+CONTACT_LIMITS = {pair: (CONTACT_ON, CONTACT_OFF) for pair in CONTACT_TIPS}
+
+
+def _tip_and_pad(world, index, width):
+    tip, joint = world[index], world[index - 1]
+    length = dist(tip, joint)
+    if not isfinite(length) or length < 1e-6:
+        return (tip,)
+    fraction = min(0.30, 0.06 * width / length)
+    return tip, tuple(t + fraction * (j - t) for t, j in zip(tip, joint))
+
+
+def contact_distances(world):
+    """Palm-width units. Downweight estimated depth but reject large depth gaps."""
+    if len(world) != 21:
+        return {}
+    width = dist(world[5], world[17])
+    if not isfinite(width) or width < 1e-6:
+        return {}
+    thumb = _tip_and_pad(world, 4, width)
+    distances = {}
+    for pair, tip in CONTACT_TIPS.items():
+        other = _tip_and_pad(world, tip, width)
+        ratio = min(hypot(a[0]-b[0], a[1]-b[1], 0.65 * (a[2]-b[2]))
+                    for a in thumb for b in other) / width
+        if isfinite(ratio):
+            distances[pair] = ratio
+    return distances
+
+
+def _classify(distances, previous):
+    states = {}
+    for pair, ratio in distances.items():
+        on, off = CONTACT_LIMITS[pair]
+        if ratio <= on:
+            states[pair] = True
+        elif ratio >= off:
+            states[pair] = False
+        elif previous is not None:
+            states[pair] = getattr(previous, pair)
+    return FingerContacts(**states)
+
+
+def finger_contacts(world, previous=None):
+    return _classify(contact_distances(world), previous)
 
 
 def _angle(a, b, c):
@@ -62,15 +110,19 @@ class HandTracker:
         hands = {}
         for side, (_, i, points) in best.items():
             world = result.hand_world_landmarks
-            fingers, angles = finger_shape(_xyz(world[i]) if i < len(world) else ())
+            coords = _xyz(world[i]) if i < len(world) else ()
+            fingers, angles = finger_shape(coords)
             palm = tuple(sum(points[j][axis] for j in (0, 5, 9, 13, 17)) / 5
                          for axis in (0, 1))
             old = getattr(prev, side)
             reset = old is None or timestamp_ms - prev.timestamp_ms > 500
+            distances = contact_distances(coords)
+            contacts = _classify(distances, None if reset else old.finger_contacts)
             delta = None if reset else (palm[0] - old.palm_position[0],
                                         palm[1] - old.palm_position[1])
             hands[side] = HandState(side, fingers=fingers, landmarks=points,
                                     finger_angles=angles, palm_position=palm,
-                                    movement_delta=delta, tracking_reset=reset)
+                                    movement_delta=delta, tracking_reset=reset,
+                                    finger_contacts=contacts, contact_distances=distances or None)
         self.previous = HandFrame(prev.frame_id + 1, timestamp_ms, **hands)
         return self.previous

@@ -14,7 +14,7 @@ python -m unittest discover -s tests -v
 
 - B は examples/keyboard_example.py を参考に左右の fingers を読み、判定結果に応じて io.key_* を呼ぶ。必要な手や指が不明なら押下継続を避け、io.release_all() で解放する。
 - C は examples/mouse_example.py を参考に palm_position と movement_delta を読み、画面用の整数に変換後に io.mouse_* を呼ぶ。delta が None なら移動しない。
-- サンプルのキーと移動量は API 確認用の固定値。指と文字の対応、感度、ジェスチャーは決めていない。
+- 上記のサンプルのキーと移動量は API 確認用の固定値。B のカメラ入力には[片手・両手の2配列](keyboard-layout.md)を使う。
 - 統合時は A が一つの io とフレームを管理する。毎回 io.update(frame) を一度呼び、True の場合だけ該当モードの担当処理へ渡す。消失時にも空のフレームを渡す。
 
 ## 担当別のコード例
@@ -31,6 +31,12 @@ python -m unittest discover -s tests -v
 初検出時は `tracking_reset=True` なので、最初の `io.update(frame)` は False になる。例では2回目に進むために新しいフレームを作っている。同じフレームを再送すると重複として拒否される。
 
 ### B さん向け：左右の指を読む
+
+以下は両手のフィールドを読む API の例。実際の `examples.keyboard_camera` は `core.keyboard.KeyboardDecoder(hands=1)` が既定。プレビューの 1・2 で `set_hands(1)`・`set_hands(2)` を呼ぶ。配列の変更時は再開の合図が必要で、追跡リセット時も選択した配列を維持する。どちらも共通の操作モードは `keyboard` のまま。
+
+両手モードは旧配列を復元し、両手の5指で行と列を決定する。どちらかの手がなければ入力しない。片手モードは `index`、`middle`、`pinky` とグーの保持時間で文字を選び、右人差し指で補助の行に切り替える。左右とも `thumb` と `ring` は不明でもよい。カメラとの距離による影響を抑えるため、文字の選択に手の位置は使わない。
+
+片手モードの Enter は左手を開いて右のこぶしを振り下ろし、停止したときに1回送る。右手の `movement_delta` を `landmarks` の手首と中指の付け根の画像上の距離で割り、見かけの手の大きさに合わせる。どちらかが不明なら動きの履歴を破棄する。右手の出入りで `update` が False になった場合も候補を破棄し、再開には左手を開く。共通の `HandFrame` と `InputController` の仕様は維持している。
 
 `frame.left.fingers.index` は「この時刻の → 左手の → 指の状態のうち → 人差し指」を表す。手があるか確かめてから指を読む。
 
